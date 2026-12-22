@@ -361,6 +361,7 @@ pub struct App {
     /// `lines_fingerprint` against a cheap content hash each frame instead.
     lines_cache: Vec<Line<'static>>,
     lines_fingerprint: u64,
+    lines_rows: Vec<usize>,
     /// `?` on an empty prompt shows the shortcuts panel under the input.
     pub show_help: bool,
     /// The user interrupted; re-sent if the run only starts afterwards.
@@ -610,6 +611,7 @@ impl App {
             // practice, but even if it did, an empty cache just means the
             // first draw does one harmless extra rebuild.
             lines_fingerprint: 0,
+            lines_rows: vec![0],
             show_help: false,
             cancel_requested: false,
             armed: None,
@@ -2062,18 +2064,27 @@ impl App {
         if fp != self.lines_fingerprint || self.lines_cache.is_empty() {
             self.lines_cache = self.build_lines(text_w);
             self.lines_fingerprint = fp;
+            let mut rows = 0usize;
+            self.lines_rows = std::iter::once(0)
+                .chain(self.lines_cache.iter().map(|l| {
+                    let plain = !l.spans.last().is_some_and(|s| s.content.ends_with(char::is_whitespace));
+                    rows += if plain && l.width() <= text_w as usize {
+                        1
+                    } else {
+                        Paragraph::new(l.clone()).wrap(Wrap { trim: false }).line_count(text_w).max(1)
+                    };
+                    rows
+                }))
+                .collect();
         }
-        let lines = self.lines_cache.clone();
         // Only top + bottom bars (no left/right borders) for a cleaner, wider
         // transcript; horizontal padding keeps text off the edges.
         // No chrome around the transcript — just padding, like a terminal.
         let block = TuiBlock::default().padding(Padding::new(PAD_X, PAD_X, PAD_Y, 0));
-        let inner_w = area.width.saturating_sub(2 * PAD_X);
         let inner_h = area.height.saturating_sub(PAD_Y);
 
-        let para = Paragraph::new(lines).block(block).wrap(Wrap { trim: false });
-        let total = para.line_count(inner_w) as u16;
-        self.max_scroll = total.saturating_sub(inner_h);
+        let total =self.lines_rows.last().copied().unwrap_or(0) + PAD_Y as usize;
+        self.max_scroll = total.saturating_sub(inner_h as usize).min(u16::MAX as usize) as u16;
         // Auto-scroll to the bottom only when following AND the user hasn't
         // pinned the view by scrolling up (so streaming output never yanks them
         // back down mid-read).
@@ -2082,7 +2093,12 @@ impl App {
         } else if self.scroll > self.max_scroll {
             self.scroll = self.max_scroll;
         }
-        f.render_widget(para.scroll((self.scroll, 0)), area);
+        let top = self.scroll as usize;
+        let n = self.lines_cache.len();
+        let first = self.lines_rows.partition_point(|&r| r <= top).saturating_sub(1).min(n);
+        let last = self.lines_rows.partition_point(|&r| r < top + area.height as usize).min(n).max(first);
+        let para = Paragraph::new(self.lines_cache[first..last].to_vec()).block(block).wrap(Wrap { trim: false });
+        f.render_widget(para.scroll(((top - self.lines_rows[first]) as u16, 0)), area);
     }
 
     // ---- multiline input editor ----------------------------------------
@@ -4828,6 +4844,59 @@ mod input_editor_tests {
 
     fn app() -> App {
         App::new("t".into(), "http://x".into(), "ten".into(), "org".into())
+    }
+
+    #[test]
+    fn transcript_window_matches_full_render() {
+        use ratatui::{backend::TestBackend, Terminal};
+        let md = "The scan found **three** issues in `auth/login.py` and a longer explanation follows here with enough words to wrap across the terminal width more than once.\n\n- first item\n- second item\n\n```python\nprint('hello world')\n```\n";
+        let mut a = app();
+        for i in 0..12 {
+            a.blocks.push(Block::User(format!("question {i}")));
+            a.blocks.push(Block::Assistant { agent: "main".into(), md: md.repeat(2) });
+        }
+        a.blocks.push(Block::Assistant {
+            agent: "main".into(),
+            md: format!("| a | b |\n|---|---|\n| {} | {} |\n", "wide cell ".repeat(30), "x".repeat(200)),
+        });
+        a.blocks.push(Block::Plain(Line::from("y".repeat(700))));
+        a.blocks.push(Block::Assistant { agent: "main".into(), md: md.to_string() });
+        for (w, h) in [(160u16, 50u16), (60, 20), (33, 9)] {
+            let mut t = Terminal::new(TestBackend::new(w, h)).unwrap();
+            t.draw(|f| a.draw(f)).unwrap();
+            let max = a.max_scroll;
+            a.follow = false;
+            for sc in 0..=max {
+                a.scroll = sc;
+                let mut area = Rect::default();
+                t.draw(|f| {
+                    area = Layout::vertical([Constraint::Min(1), Constraint::Length(3), Constraint::Length(1)])
+                        .split(f.area())[0];
+                    a.draw(f)
+                })
+                .unwrap();
+                let got = t.backend().buffer().clone();
+                let lines = a.lines_cache.clone();
+                let mut full = Terminal::new(TestBackend::new(w, h)).unwrap();
+                let mut total = 0;
+                full.draw(|f| {
+                    let p = Paragraph::new(lines)
+                        .block(TuiBlock::default().padding(Padding::new(1, 1, 1, 0)))
+                        .wrap(Wrap { trim: false });
+                    total = p.line_count(area.width - 2);
+                    f.render_widget(p.scroll((sc, 0)), area);
+                })
+                .unwrap();
+                assert_eq!(max as usize, total - (area.height as usize - 1), "w={w}");
+                let want = full.backend().buffer();
+                for y in area.y..area.y + area.height {
+                    for x in 0..w {
+                        assert_eq!(got[(x, y)], want[(x, y)], "w={w} h={h} sc={sc} x={x} y={y}");
+                    }
+                }
+            }
+            a.follow = true;
+        }
     }
 
     #[test]
