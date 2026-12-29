@@ -450,6 +450,9 @@ fn record(sandbox: &Path) -> Arc<Record> {
     let record = held(&ALL).entry(path.clone())
         .or_insert_with(|| {
             let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
+            // Linux dates files by a clock that lags a few ms: what is written
+            // right after this must not look older than the record.
+            let now = now.saturating_sub(50);
             Arc::new(Record {
                 path,
                 now: Mutex::new(Saved { since: now, files: HashMap::new() }),

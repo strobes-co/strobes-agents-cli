@@ -350,7 +350,7 @@ async fn an_older_mirror_is_taken_over() {
         std::fs::write(f, "same").unwrap();
     }
     std::fs::write(d.join("never-sent.md"), "left over").unwrap();
-    tokio::time::sleep(Duration::from_millis(20)).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
     b(&ws, &d, "ls").await;
     std::fs::write(d.join("report.md"), "result").unwrap();
     let start = Instant::now();
