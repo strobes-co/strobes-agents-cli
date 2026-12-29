@@ -1,0 +1,225 @@
+/** Where a task is described or a message written. Enter sends, Shift+Enter breaks the line. */
+
+import { Add, ChevronDown, Close, Document, Send, StopFilledAlt } from '@carbon/icons-react';
+import { AnimatePresence, motion } from 'motion/react';
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { api, type Model, type RunOptions } from '../api';
+import { IconButton, Menu, Spinner, Tip } from './kit';
+import { move, pop } from './motion';
+import { ModelIcon } from './provider-icons';
+import { useToasts } from './toasts';
+
+const KEY = 'strobes.run-options';
+const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
+const EFFORT_LABEL: Record<string, string> = { low: 'Low', medium: 'Medium', high: 'High', xhigh: 'X-high', max: 'Max' };
+/** The Strobes-hosted model. */
+const SAI = 46;
+/** The organization's own models are numbered from here. */
+const CUSTOM_FROM = 1000;
+const MAX_FILE = 25 * 1024 * 1024;
+
+function saved(): RunOptions {
+    try {
+        const v = JSON.parse(localStorage.getItem(KEY) ?? '{}');
+        return { model: typeof v.model === 'number' ? v.model : null, effort: EFFORTS.includes(v.effort) ? v.effort : null };
+    } catch {
+        return { model: null, effort: null };
+    }
+}
+
+interface Attached {
+    key: number;
+    name: string;
+    /** Its place in the workspace, once it is there. */
+    path?: string;
+}
+
+const toBase64 = (file: File) =>
+    new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result).split(',')[1] ?? '');
+        reader.onerror = () => reject(new Error(`${file.name} couldn’t be read.`));
+        reader.readAsDataURL(file);
+    });
+
+interface ComposerProps {
+    workspaceId: string;
+    text: string;
+    onText: (text: string) => void;
+    placeholder: string;
+    /** Resolves to whether it went out; what was written stays if not. */
+    onSend: (text: string, run: RunOptions) => Promise<boolean>;
+    /** Set while the task runs: an empty box offers to stop it. */
+    onStop?: () => void;
+    children?: React.ReactNode;
+}
+
+const Composer: React.FC<ComposerProps> = ({ workspaceId, text, onText, placeholder, onSend, onStop, children }) => {
+    const { fail } = useToasts();
+    const [run, setRun] = useState<RunOptions>(saved);
+    const [models, setModels] = useState<Model[]>([]);
+    const [defaultId, setDefaultId] = useState<number | null>(null);
+    const [files, setFiles] = useState<Attached[]>([]);
+    const [isSending, setIsSending] = useState(false);
+    const [isOver, setIsOver] = useState(false);
+    const input = useRef<HTMLTextAreaElement>(null);
+    const picker = useRef<HTMLInputElement>(null);
+    const nextKey = useRef(0);
+    const sentAt = useRef(0);
+
+    useEffect(() => {
+        api.models()
+            .then((m) => {
+                setModels(m.models);
+                setDefaultId(m.default_id);
+            })
+            .catch(() => undefined);
+    }, []);
+
+    // Grows with its text; the stylesheet caps it.
+    useLayoutEffect(() => {
+        const el = input.current;
+        if (!el) return;
+        el.style.height = '0';
+        el.style.height = `${el.scrollHeight}px`;
+    }, [text]);
+    useEffect(() => input.current?.focus({ preventScroll: true }), []);
+
+    const choose = (next: RunOptions) => {
+        setRun(next);
+        localStorage.setItem(KEY, JSON.stringify(next));
+    };
+    const add = (list: FileList | File[]) => {
+        [...list].forEach(async (file) => {
+            nextKey.current += 1;
+            const key = nextKey.current;
+            const drop = () => setFiles((all) => all.filter((f) => f.key !== key));
+            if (file.size > MAX_FILE) return fail(`${file.name} is over 25 MB.`);
+            setFiles((all) => [...all, { key, name: file.name }]);
+            try {
+                const path = await api.upload(workspaceId, file.name, await toBase64(file));
+                setFiles((all) => all.map((f) => (f.key === key ? { ...f, path } : f)));
+            } catch (e) {
+                drop();
+                fail(e);
+            }
+        });
+    };
+
+    // A model of another organization would be refused.
+    const model = models.length === 0 || models.some((m) => m.id === run.model) ? run.model : null;
+    const isUploading = files.some((f) => !f.path);
+    const canSend = !!text.trim() && !isSending && !isUploading;
+    const send = async () => {
+        if (!canSend) return;
+        sentAt.current = performance.now();
+        setIsSending(true);
+        const refs = files.map((f) => `[workspace file: ${f.path}]`).join(' ');
+        const isSent = await onSend(refs ? `${text.trim()}\n\n${refs}` : text.trim(), { ...run, model });
+        // Only those that went: more may have been added meanwhile.
+        if (isSent) setFiles((all) => all.filter((f) => !files.includes(f)));
+        // As it was written; the files are still attached. Unless something new is there.
+        else if (!input.current?.value.trim()) onText(text);
+        setIsSending(false);
+    };
+    const showsStop = !!onStop && !text.trim() && !isSending;
+    const defaultModel = models.find((m) => m.id === defaultId);
+    const current = models.find((m) => m.id === model) ?? defaultModel;
+    // Ours first, then the rest as the server orders them.
+    const option = (m: Model) => ({ value: m.id, label: m.name, hint: m.id === defaultId ? 'Your organization’s default' : undefined, icon: <ModelIcon id={m.id} name={m.name} /> });
+    const builtIn = models.filter((m) => m.id < CUSTOM_FROM).sort((a, b) => Number(b.id === SAI) - Number(a.id === SAI)).map(option);
+    const custom = models.filter((m) => m.id >= CUSTOM_FROM).map(option);
+    // The default is kept as such, so it follows when the organization changes it.
+    const pickModel = (m: number) => choose({ ...run, model: m === defaultId ? null : m });
+
+    return (
+        <div className="composer">
+            {children}
+            <div
+                className={isOver ? 'composer__box composer__box--over' : 'composer__box'}
+                onDragOver={(e) => {
+                    if (!e.dataTransfer.types.includes('Files')) return;
+                    e.preventDefault();
+                    setIsOver(true);
+                }}
+                onDragLeave={() => setIsOver(false)}
+                onDrop={(e) => {
+                    e.preventDefault();
+                    setIsOver(false);
+                    add(e.dataTransfer.files);
+                }}
+            >
+                <AnimatePresence initial={false}>
+                    {files.length > 0 && (
+                        <motion.div className="composer__files" initial={{ height: 0, opacity: 0 }} animate={{ height: 'auto', opacity: 1 }} exit={{ height: 0, opacity: 0 }} transition={move}>
+                            <AnimatePresence mode="popLayout">
+                                {files.map((f) => (
+                                    <motion.span key={f.key} layout className="chip" initial={{ opacity: 0, scale: 0.8 }} animate={{ opacity: 1, scale: 1 }} exit={{ opacity: 0, scale: 0.8 }} transition={pop}>
+                                        {f.path ? <Document size={16} /> : <Spinner size={12} />}
+                                        {f.name}
+                                        <button type="button" aria-label={`Remove ${f.name}`} onClick={() => setFiles((all) => all.filter((x) => x.key !== f.key))}><Close size={16} /></button>
+                                    </motion.span>
+                                ))}
+                            </AnimatePresence>
+                        </motion.div>
+                    )}
+                </AnimatePresence>
+                <textarea
+                    ref={input}
+                    rows={1}
+                    aria-label={placeholder}
+                    placeholder={placeholder}
+                    value={text}
+                    onChange={(e) => onText(e.target.value)}
+                    onPaste={(e) => {
+                        if (e.clipboardData.files.length === 0) return;
+                        e.preventDefault();
+                        add(e.clipboardData.files);
+                    }}
+                    onKeyDown={(e) => {
+                        if (e.key !== 'Enter' || e.shiftKey || e.nativeEvent.isComposing) return;
+                        e.preventDefault();
+                        void send();
+                    }}
+                />
+                <div className="composer__bar">
+                    <input ref={picker} type="file" multiple hidden onChange={(e) => { if (e.target.files) add(e.target.files); e.target.value = ''; }} />
+                    <IconButton label="Add files" side="top" onClick={() => picker.current?.click()}><Add size={20} /></IconButton>
+                    <span className="gap" />
+                    <Menu
+                        label="Model and effort"
+                        align="end"
+                        trigger={<>{current && <ModelIcon id={current.id} name={current.name} size={14} />}{current?.name ?? 'Default model'}{run.effort && <em>{EFFORT_LABEL[run.effort]}</em>}<ChevronDown size={16} /></>}
+                        groups={[
+                            { label: 'Models', value: current?.id, options: builtIn, onPick: pickModel },
+                            { label: 'Your models', value: current?.id, options: custom, onPick: pickModel },
+                        ]}
+                        footer={{ label: 'Effort', value: run.effort ?? '', options: [{ value: '', label: 'Auto' }, ...EFFORTS.map((e) => ({ value: e, label: EFFORT_LABEL[e] }))], onPick: (e) => choose({ ...run, effort: e || null }) }}
+                    />
+                    <Tip label={showsStop ? 'Stop' : 'Send'} side="top" keys={showsStop ? undefined : '↵'}>
+                        <motion.button
+                            type="button"
+                            className="send"
+                            aria-label={showsStop ? 'Stop' : 'Send'}
+                            disabled={!showsStop && !canSend}
+                            whileTap={{ scale: 0.9 }}
+                            onClick={() => {
+                                if (!showsStop) return void send();
+                                // The second click of a double click on Send.
+                                if (performance.now() - sentAt.current > 700) onStop();
+                            }}
+                        >
+                            <AnimatePresence mode="popLayout" initial={false}>
+                                <motion.span key={isSending ? 'busy' : showsStop ? 'stop' : 'send'} initial={{ opacity: 0, scale: 0.5 }} animate={{ opacity: 1, scale: 1 }} exit={{ opacity: 0, scale: 0.5 }} transition={pop}>
+                                    {isSending ? <Spinner size={16} /> : showsStop ? <StopFilledAlt size={16} /> : <Send size={20} />}
+                                </motion.span>
+                            </AnimatePresence>
+                        </motion.button>
+                    </Tip>
+                </div>
+            </div>
+        </div>
+    );
+};
+
+export default Composer;

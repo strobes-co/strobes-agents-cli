@@ -1,0 +1,683 @@
+//! What the page can ask for, without anything of the window in it, so it can be
+//! tested against a stand-in server.
+
+use serde::Serialize;
+use serde_json::{json, Value};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, RwLock};
+use std::time::Duration;
+use strobes_core::api::ApiClient;
+use strobes_core::auth::{DeviceLogin, Poll};
+use strobes_core::config::{Config, Profile};
+use strobes_core::pulse::{self, ConnectOptions, PulseHandle};
+use strobes_core::{jobs, pack, wsync};
+use tokio::sync::mpsc;
+
+use crate::chats::{Chats, Sink, Target};
+use crate::handoff;
+use crate::session::{self, ProfileInfo};
+
+pub type Res<T> = Result<T, String>;
+
+fn text(e: impl std::fmt::Display) -> String {
+    format!("{e:#}")
+}
+
+/// Longest text, and most rows, of one part of a tool's call or result.
+const MAX_TEXT: usize = 40_000;
+const MAX_ROWS: usize = 300;
+/// The most the server gives at once.
+const EVENTS_PAGE: u32 = 2000;
+/// Longest file shown in the page.
+const MAX_PREVIEW: usize = 400_000;
+/// Where files added in the app go.
+const UPLOADS: &str = "uploads";
+
+struct Active {
+    name: String,
+    profile: Profile,
+    api: Option<Arc<ApiClient>>,
+}
+
+impl Active {
+    fn new(name: String, profile: Profile) -> Self {
+        let api = profile.is_complete().then(|| ApiClient::new(profile.clone()).ok().map(Arc::new)).flatten();
+        Self { name, profile, api }
+    }
+}
+
+pub struct Backend {
+    active: RwLock<Active>,
+    login: Mutex<Option<DeviceLogin>>,
+    pub chats: Arc<Chats>,
+    /// One upload at a time: each looks for a free name first.
+    uploading: tokio::sync::Mutex<()>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionInfo {
+    signed_in: bool,
+    current: String,
+    org_id: String,
+    profiles: Vec<ProfileInfo>,
+    /// Ask before each action that needs approval; else they are approved as they come.
+    ask_approvals: bool,
+    /// The bundled security tools are installed.
+    has_tools: bool,
+    /// Agents' Chrome runs without a window.
+    hide_browser: bool,
+    version: &'static str,
+}
+
+#[derive(Serialize)]
+pub struct Login {
+    pub link: String,
+    pub code: String,
+    /// Seconds between polls.
+    pub interval: u64,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Job {
+    id: u32,
+    thread_id: String,
+    command: String,
+    running: bool,
+    stopped: bool,
+    exit: Option<i32>,
+    seconds: u64,
+}
+
+/// An http(s) address, normalized; anything else is refused.
+pub fn web_url(raw: &str) -> Res<String> {
+    let url = url::Url::parse(raw).map_err(|_| "That is not a web address.".to_string())?;
+    if matches!(url.scheme(), "http" | "https") { Ok(url.into()) } else { Err("Only web links can be opened.".into()) }
+}
+
+pub fn uuid(id: &str) -> Res<String> {
+    uuid::Uuid::parse_str(id).map(|u| u.hyphenated().to_string()).map_err(|_| "That is not a valid id.".into())
+}
+
+pub fn workspace_folder(workspace_id: &str) -> Res<PathBuf> {
+    let dir = wsync::mirror_dir(&uuid(workspace_id)?);
+    std::fs::create_dir_all(&dir).map_err(text)?;
+    Ok(dir)
+}
+
+/// `path` inside `root`, with its folders made. Refuses to leave it, also
+/// through a link something put there.
+fn inside(root: &std::path::Path, path: &str) -> Res<PathBuf> {
+    let refuse = || "This file can't be saved here.".to_string();
+    let rel = std::path::Path::new(path);
+    if path.is_empty() || !rel.components().all(|c| matches!(c, std::path::Component::Normal(_))) {
+        return Err(refuse());
+    }
+    let dest = root.join(rel);
+    let parent = dest.parent().ok_or_else(refuse)?;
+    std::fs::create_dir_all(parent).map_err(text)?;
+    let (real, home) = (parent.canonicalize().map_err(text)?, root.canonicalize().map_err(text)?);
+    let is_link = std::fs::symlink_metadata(&dest).is_ok_and(|m| m.file_type().is_symlink());
+    if !real.starts_with(home) || is_link { Err(refuse()) } else { Ok(dest) }
+}
+
+/// "scope.md", or "scope-2.md" when that is taken.
+fn free_name(name: &str, taken: &[&str]) -> String {
+    let (stem, ext) = match name.rsplit_once('.') {
+        Some((s, e)) if !s.is_empty() => (s, format!(".{e}")),
+        _ => (name, String::new()),
+    };
+    let names = std::iter::once(name.to_string()).chain((2..).map(|n| format!("{stem}-{n}{ext}")));
+    names.into_iter().find(|n| !taken.contains(&n.as_str())).unwrap_or_else(|| name.into())
+}
+
+/// An app started from the Finder or a menu gets neither the user's PATH nor a
+/// useful working directory; agents' commands and MCP servers need the first,
+/// and project files (STROBES.md, .strobes) are looked up from the second.
+pub fn prepare_process() {
+    if let Some(home) = dirs::home_dir() {
+        let _ = std::env::set_current_dir(home);
+    }
+    session::apply_hide_browser();
+    #[cfg(unix)]
+    if let Some(path) = login_path() {
+        std::env::set_var("PATH", path);
+    }
+}
+
+#[cfg(unix)]
+fn login_path() -> Option<String> {
+    const MARK: &str = "__STROBES_PATH__";
+    let shell = std::env::var("SHELL").ok().filter(|s| s.starts_with('/')).unwrap_or_else(|| "/bin/zsh".into());
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let out = std::process::Command::new(shell)
+            .args(["-ilc", &format!("printf '{MARK}%s{MARK}' \"$PATH\"")])
+            .stdin(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .output();
+        let _ = tx.send(out.ok().map(|o| String::from_utf8_lossy(&o.stdout).into_owned()));
+    });
+    // A profile that waits for something must not hold up the window.
+    let out = rx.recv_timeout(Duration::from_secs(3)).ok()??;
+    out.split(MARK).nth(1).filter(|p| !p.is_empty()).map(String::from)
+}
+
+/// Cut what is too long to read, and leave the shape: the page draws from it.
+fn trim(v: &mut Value) {
+    match v {
+        Value::String(s) if s.len() > MAX_TEXT => {
+            let end = (0..=MAX_TEXT).rev().find(|i| s.is_char_boundary(*i)).unwrap_or(0);
+            s.truncate(end);
+            s.push_str("\n… (cut)");
+        }
+        Value::Array(a) => {
+            a.truncate(MAX_ROWS);
+            a.iter_mut().for_each(trim);
+        }
+        Value::Object(o) => o.values_mut().for_each(trim),
+        _ => {}
+    }
+}
+
+/// What the page shows of a saved event, or None for the server's own notes.
+fn slim(mut e: Value) -> Option<Value> {
+    let kind = e.get("type").and_then(|t| t.as_str()).unwrap_or("").to_string();
+    if matches!(kind.as_str(), "agent.input" | "seq.reserved") {
+        return None;
+    }
+    for part in ["/payload/result", "/payload/arguments"] {
+        if let Some(v) = e.pointer_mut(part) {
+            trim(v);
+        }
+    }
+    Some(e)
+}
+
+impl Backend {
+    pub fn new(sink: Arc<dyn Sink>) -> Self {
+        let (name, profile) = session::initial();
+        pulse::set_asks(pulse::Asks::Saved);
+        Self::with_profile(sink, name, profile)
+    }
+
+    pub fn with_profile(sink: Arc<dyn Sink>, name: String, profile: Profile) -> Self {
+        Self { active: RwLock::new(Active::new(name, profile)), login: Mutex::new(None), chats: Chats::new(sink), uploading: Default::default() }
+    }
+
+    fn profile(&self) -> Profile {
+        self.active.read().unwrap_or_else(|e| e.into_inner()).profile.clone()
+    }
+
+    fn api(&self) -> Res<Arc<ApiClient>> {
+        self.active.read().unwrap_or_else(|e| e.into_inner()).api.clone().ok_or_else(|| "Sign in first.".into())
+    }
+
+    fn switch(&self, name: &str) -> SessionInfo {
+        let profile = Config::load().profile_for(name);
+        *self.active.write().unwrap_or_else(|e| e.into_inner()) = Active::new(name.to_string(), profile);
+        session::remember(name);
+        self.session()
+    }
+
+    // ---- Session ----
+
+    pub fn session(&self) -> SessionInfo {
+        let a = self.active.read().unwrap_or_else(|e| e.into_inner());
+        SessionInfo {
+            signed_in: a.api.is_some(),
+            current: a.name.clone(),
+            org_id: a.profile.org_id.clone(),
+            profiles: session::profiles(),
+            ask_approvals: Config::asks_approvals(),
+            has_tools: pack::find_pack().is_some(),
+            hide_browser: session::hides_browser(),
+            version: env!("CARGO_PKG_VERSION"),
+        }
+    }
+
+    pub fn use_profile(&self, name: &str) -> Res<SessionInfo> {
+        if !Config::load().tenants().iter().any(|t| t == name) {
+            return Err(format!("There is no profile named {name}."));
+        }
+        Ok(self.switch(name))
+    }
+
+    pub async fn login_start(&self, url: &str) -> Res<Login> {
+        let url = if url.trim().is_empty() { "https://app.strobes.co" } else { url.trim() };
+        let web = std::env::var("STROBES_WEB_URL").ok().filter(|w| !w.is_empty());
+        let insecure = std::env::var("STROBES_INSECURE").is_ok();
+        let login = DeviceLogin::start(url, web.as_deref(), insecure).await.map_err(text)?;
+        let info =
+            Login { link: login.link.clone(), code: login.user_code.clone(), interval: login.interval.as_secs() };
+        *self.login.lock().unwrap_or_else(|e| e.into_inner()) = Some(login);
+        Ok(info)
+    }
+
+    pub async fn login_poll(&self) -> Res<Option<SessionInfo>> {
+        let current = || self.login.lock().unwrap_or_else(|e| e.into_inner());
+        let login = current().clone().ok_or("The sign-in was cancelled.")?;
+        match login.poll().await {
+            Ok(Poll::Pending) => Ok(None),
+            Ok(Poll::Authorized(creds)) => {
+                // Cancelled while the answer was on its way.
+                if current().take().is_none_or(|l| l.user_code != login.user_code) {
+                    return Err("The sign-in was cancelled.".into());
+                }
+                let name = session::save_device_login(&login, &creds).map_err(text)?;
+                let session = self.switch(&name);
+                self.chats.renew(&self.profile()).await;
+                Ok(Some(session))
+            }
+            Err(e) => {
+                current().take();
+                Err(text(e))
+            }
+        }
+    }
+
+    pub fn login_cancel(&self) {
+        self.login.lock().unwrap_or_else(|e| e.into_inner()).take();
+    }
+
+    pub async fn login_key(&self, url: &str, org_id: &str, key: &str) -> Res<SessionInfo> {
+        let profile = session::key_profile(url, &uuid(org_id.trim())?, key);
+        if profile.master_key.is_empty() {
+            return Err("Paste a MasterKey.".into());
+        }
+        let api = ApiClient::new(profile.clone()).map_err(text)?;
+        api.cli_json("GET", "/cli/workspaces/?limit=1", None).await.map_err(text)?;
+        let name = session::save_key_profile(profile).map_err(text)?;
+        let session = self.switch(&name);
+        self.chats.renew(&self.profile()).await;
+        Ok(session)
+    }
+
+    pub fn sign_out(&self) -> Res<SessionInfo> {
+        let name = self.active.read().unwrap_or_else(|e| e.into_inner()).name.clone();
+        self.chats.sign_out(&self.profile());
+        session::sign_out(&name).map_err(text)?;
+        let next = Config::load().tenants().into_iter().next().unwrap_or(name);
+        Ok(self.switch(&next))
+    }
+
+    pub fn set_ask_approvals(&self, ask: bool) -> Res<SessionInfo> {
+        Config::update(|cfg| cfg.approvals = if ask { "ask".into() } else { String::new() }).map_err(text)?;
+        pulse::set_asks(pulse::Asks::Saved);
+        Ok(self.session())
+    }
+
+    // ---- Reading ----
+
+    /// All workspaces, the ones opened most recently on this machine first.
+    pub async fn workspaces(&self) -> Res<Value> {
+        let mut all = self.api()?.list_workspaces().await.map_err(text)?;
+        let cfg = Config::load();
+        all.sort_by_key(|w| std::cmp::Reverse(cfg.workspace_last_opened(&w.id)));
+        Ok(json!(all
+            .iter()
+            .map(|w| json!({
+                "id": w.id, "name": w.name, "status": w.status, "created_at": w.created_at,
+                "last_opened": cfg.workspace_last_opened(&w.id),
+            }))
+            .collect::<Vec<_>>()))
+    }
+
+    pub async fn create_workspace(&self, name: &str) -> Res<String> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err("Give the workspace a name.".into());
+        }
+        self.api()?.create_workspace(name).await.map(|(id, _)| id).map_err(text)
+    }
+
+    pub fn opened_workspace(&self, workspace_id: &str) {
+        let _ = Config::update(|cfg| cfg.record_workspace_open(workspace_id));
+    }
+
+    pub async fn list(&self, what: &str, workspace_id: Option<&str>) -> Res<Value> {
+        let ws = || workspace_id.ok_or_else(|| "Pick a workspace first.".to_string()).and_then(uuid);
+        let path = match what {
+            "threads" => format!("/cli/threads/?workspace_id={}", ws()?),
+            "findings" => format!("/cli/workspaces/{}/findings/?limit=1000", ws()?),
+            "approvals" => format!("/cli/workspaces/{}/approvals/?state=pending&limit=200", ws()?),
+            "credits" => format!("/cli/credits/?workspace_id={}", ws()?),
+            "workflow" => format!("/cli/workspaces/{}/workflow/", ws()?),
+            "models" => "/cli/models/".into(),
+            // Across the organization, for the sidebar.
+            "runs" => "/cli/runs/?active=true&limit=200".into(),
+            "recent" => "/cli/threads/".into(),
+            _ => return Err(format!("There is no list named {what}.")),
+        };
+        let mut list = self.api()?.cli_json("GET", &path, None).await.map_err(text)?;
+        if what == "models" {
+            strobes_core::api::name_models(&mut list);
+        }
+        Ok(list)
+    }
+
+    /// A task's saved events after `after_seq`, oldest first.
+    pub async fn thread_events(&self, thread_id: &str, after_seq: i64) -> Res<Vec<Value>> {
+        let (api, thread_id) = (self.api()?, uuid(thread_id)?);
+        let mut after = after_seq;
+        let mut all = Vec::new();
+        loop {
+            let page = api.get_thread_events(&thread_id, after, EVENTS_PAGE).await.map_err(text)?;
+            let count = page.len();
+            let last = page.last().and_then(|e| e.get("seq")).and_then(|s| s.as_i64()).unwrap_or(after);
+            all.extend(page.into_iter().filter_map(slim));
+            // A round number may be a full page, where the server gives fewer.
+            if last <= after || count % 100 != 0 {
+                return Ok(all);
+            }
+            after = last;
+        }
+    }
+
+    // ---- Files ----
+
+    /// One folder of the workspace's files.
+    pub async fn files(&self, workspace_id: &str, folder: &str) -> Res<Value> {
+        let query: String = url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("recursive", "false")
+            .append_pair("path", folder)
+            .finish();
+        let path = format!("/cli/workspaces/{}/files/?{query}", uuid(workspace_id)?);
+        self.api()?.cli_json("GET", &path, None).await.map_err(text)
+    }
+
+    async fn file(&self, workspace_id: &str, path: &str) -> Res<Vec<u8>> {
+        let bytes = self.api()?.download_workspace_file(&uuid(workspace_id)?, path).await.map_err(text)?;
+        bytes.ok_or_else(|| "This file is gone.".into())
+    }
+
+    /// A file's text, or None when it isn't text or is too long to read here.
+    pub async fn read_file(&self, workspace_id: &str, path: &str) -> Res<Option<String>> {
+        let bytes = self.file(workspace_id, path).await?;
+        if bytes.len() > MAX_PREVIEW || bytes.contains(&0) {
+            return Ok(None);
+        }
+        Ok(String::from_utf8(bytes).ok())
+    }
+
+    /// Put a file in the workspace's folder here, and say where.
+    pub async fn save_file(&self, workspace_id: &str, path: &str) -> Res<PathBuf> {
+        let dest = inside(&workspace_folder(workspace_id)?, path)?;
+        // What a command here is writing is newer than what the server has.
+        if dest.exists() && jobs::list().iter().any(|j| j.running()) {
+            return Ok(dest);
+        }
+        wsync::bring(&self.profile(), &uuid(workspace_id)?, path).await.map_err(text)?;
+        Ok(dest)
+    }
+
+    /// Add a file for the agent to read. Returns its path in the workspace;
+    /// never replaces one that is there.
+    pub async fn upload(&self, workspace_id: &str, name: &str, bytes: Vec<u8>) -> Res<String> {
+        let name = std::path::Path::new(name).file_name().and_then(|n| n.to_str()).ok_or("This file has no name.")?;
+        let _one = self.uploading.lock().await;
+        let name = match self.files(workspace_id, UPLOADS).await {
+            Ok(there) => {
+                let taken: Vec<&str> = there.as_array().into_iter().flatten().filter_map(|f| f["name"].as_str()).collect();
+                free_name(name, &taken)
+            }
+            // Not knowing what is there: a name nothing has.
+            Err(_) => format!("{}-{name}", &uuid::Uuid::new_v4().simple().to_string()[..8]),
+        };
+        let path = format!("{UPLOADS}/{name}");
+        self.api()?.upload_workspace_file(&uuid(workspace_id)?, &path, bytes).await.map_err(text)?;
+        wsync::forget_lists(&uuid(workspace_id)?);
+        Ok(path)
+    }
+
+    // ---- Tasks ----
+
+    pub async fn start_task(
+        &self,
+        workspace_id: &str,
+        message: &str,
+        model: Option<i64>,
+        effort: Option<String>,
+    ) -> Res<String> {
+        let message = message.trim();
+        if message.is_empty() {
+            return Err("Describe the task first.".into());
+        }
+        let title: String = message.lines().next().unwrap_or("").chars().take(80).collect();
+        let workspace_id = uuid(workspace_id)?;
+        let thread_id =
+            self.api()?.create_thread(&title, Some(&workspace_id), None).await.map_err(text)?;
+        self.send_message(&workspace_id, &thread_id, &title, message, model, effort).await?;
+        Ok(thread_id)
+    }
+
+    pub async fn send_message(
+        &self,
+        workspace_id: &str,
+        thread_id: &str,
+        title: &str,
+        message: &str,
+        model: Option<i64>,
+        effort: Option<String>,
+    ) -> Res<()> {
+        self.run_here(workspace_id, thread_id, title).await?;
+        self.chats
+            .with(thread_id, |h| {
+                h.set_model(model.filter(|m| *m != 0));
+                h.set_reasoning(effort);
+                h.send_user_message(message);
+            })
+            .ok_or_else(|| "The connection was lost. Send it again.".into())
+    }
+
+    pub async fn run_here(&self, workspace_id: &str, thread_id: &str, title: &str) -> Res<()> {
+        let (profile, workspace_id) = (self.profile(), uuid(workspace_id)?);
+        jobs::allow_thread(thread_id);
+        let target = Target { profile: &profile, workspace_id: &workspace_id, thread_id: &uuid(thread_id)?, title };
+        self.chats.attach(target).await.map_err(|e| format!("Couldn't connect to the task: {e:#}"))
+    }
+
+    /// Stop the task's runs wherever they execute, and its commands here.
+    pub async fn stop_task(&self, workspace_id: &str, thread_id: &str) -> Res<()> {
+        jobs::kill_thread(thread_id);
+        let api = self.api()?;
+        let path = format!("/cli/runs/?active=true&limit=200&workspace_id={}", uuid(workspace_id)?);
+        let runs = api.cli_json("GET", &path, None).await.map_err(text)?;
+        // All of them, also when one refuses: it may just have ended by itself.
+        let mut refused = Ok(());
+        for run in runs["runs"].as_array().into_iter().flatten().filter(|r| r["thread_id"] == thread_id) {
+            let Ok(id) = uuid(run["run_id"].as_str().unwrap_or("")) else { continue };
+            if let Err(e) = api.cli_json("POST", &format!("/cli/runs/{id}/cancel/"), Some(json!({}))).await {
+                refused = refused.and(Err((id, text(e))));
+            }
+        }
+        let Err((id, why)) = refused else {
+            self.chats.let_go(thread_id);
+            return Ok(());
+        };
+        let left = api.cli_json("GET", &path, None).await.map_err(text)?;
+        let is_going = left["runs"].as_array().into_iter().flatten().any(|r| r["run_id"] == id.as_str());
+        if is_going {
+            return Err(why);
+        }
+        self.chats.let_go(thread_id);
+        Ok(())
+    }
+
+    /// Stop every task of the workspace that is going, and this machine's part in them.
+    pub async fn stop_all(&self, workspace_id: &str) -> Res<()> {
+        // First what needs no server.
+        let here = self.chats.stop_here(workspace_id);
+        let path = format!("/cli/runs/?active=true&limit=200&workspace_id={}", uuid(workspace_id)?);
+        let runs = self.api()?.cli_json("GET", &path, None).await.map_err(text)?;
+        let threads: std::collections::BTreeSet<&str> =
+            runs["runs"].as_array().into_iter().flatten().filter_map(|r| r["thread_id"].as_str()).collect();
+        // Finished ones, still attached for a moment: no run of theirs is left to end.
+        for thread in here.iter().filter(|t| !threads.contains(t.as_str())) {
+            self.chats.let_go(thread);
+        }
+        let mut result = Ok(());
+        for thread in threads {
+            result = result.and(self.stop_task(workspace_id, thread).await);
+        }
+        result
+    }
+
+    /// Say something on a task's connection. One that isn't attached gets a
+    /// watch-only connection for as long as `sent` needs it.
+    async fn on_connection<F, Fut>(&self, thread_id: &str, say: impl Fn(&PulseHandle), sent: F) -> Res<()>
+    where
+        F: FnOnce() -> Fut,
+        Fut: std::future::Future<Output = Res<()>>,
+    {
+        if self.chats.with(thread_id, &say).is_some() {
+            return sent().await;
+        }
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let opts = ConnectOptions { observe: true, ..Default::default() };
+        let handle = pulse::connect_with(&self.profile(), &uuid(thread_id)?, tx, None, None, opts)
+            .await
+            .map_err(|e| format!("Couldn't connect to the task: {e:#}"))?;
+        say(&handle);
+        let result = sent().await;
+        drop(handle);
+        result
+    }
+
+    pub async fn decide_approval(&self, workspace_id: &str, thread_id: &str, approval_id: &str, approve: bool) -> Res<()> {
+        if approve {
+            jobs::allow_thread(thread_id);
+        }
+        let settled = || async {
+            // The server doesn't answer a decision, so look until it shows.
+            for _ in 0..16 {
+                tokio::time::sleep(Duration::from_millis(500)).await;
+                // It was sent: a list that didn't load says nothing about it.
+                let Ok(pending) = self.list("approvals", Some(workspace_id)).await else { continue };
+                if !pending.as_array().into_iter().flatten().any(|a| a["id"] == approval_id) {
+                    return Ok(());
+                }
+            }
+            Err("The decision wasn't saved. You may not have permission to approve in this workspace.".into())
+        };
+        self.on_connection(thread_id, |h| h.respond_approval(approval_id, approve), settled).await
+    }
+
+    pub async fn answer(&self, thread_id: &str, interrupt_id: &str, response: Value) -> Res<()> {
+        jobs::allow_thread(thread_id);
+        // Nothing confirms an answer; give the frame time to leave.
+        let sent = || async {
+            tokio::time::sleep(Duration::from_millis(1500)).await;
+            Ok(())
+        };
+        self.on_connection(thread_id, |h| h.respond_interrupt(interrupt_id, response.clone()), sent).await
+    }
+
+    pub async fn workflow_action(&self, workspace_id: &str, action: &str) -> Res<()> {
+        let (api, ws) = (self.api()?, uuid(workspace_id)?);
+        match action {
+            "pause" => api.pause_workflow(&ws).await,
+            "resume" => api.resume_workflow(&ws).await,
+            "cancel" => api.cancel_workflow(&ws).await,
+            _ => return Err(format!("There is no workflow action named {action}.")),
+        }
+        .map_err(text)
+    }
+
+    // ---- Other agents ----
+
+    /// Continue a task in another app on this machine.
+    pub async fn open_task_in(&self, app: &str, workspace_id: &str, thread_id: &str, title: &str) -> Res<()> {
+        let (ws, thread_id) = (uuid(workspace_id)?, uuid(thread_id)?);
+        let folder = workspace_folder(&ws)?;
+        if app == "strobes" {
+            let name = self.active.read().unwrap_or_else(|e| e.into_inner()).name.clone();
+            // The terminal takes over; two of us would both run its commands.
+            self.chats.detach(&thread_id);
+            return handoff::open_in_strobes(&folder, &name, &thread_id);
+        }
+        let events = self.thread_events(&thread_id, 0).await?;
+        // The files too, as far as they come in a moment.
+        wsync::set_profile(&Profile { workspace_id: Some(ws.clone()), ..self.profile() });
+        let _ = tokio::time::timeout(Duration::from_secs(10), wsync::before(&ws, &folder, "", "")).await;
+        handoff::open_task(app, &folder, &thread_id, title, &events)
+    }
+
+    pub async fn fix_finding_in(&self, app: &str, workspace_id: &str, finding_id: i64) -> Res<()> {
+        let repo = session::repo(&uuid(workspace_id)?).ok_or("Choose the folder with the code first.")?;
+        let all = self.list("findings", Some(workspace_id)).await?;
+        let finding = all.as_array().into_iter().flatten().find(|f| f["id"] == finding_id).ok_or("This finding is gone.")?;
+        handoff::open_finding(app, &repo, finding)
+    }
+
+    // ---- Commands on this machine ----
+
+    pub fn jobs(&self) -> Vec<Job> {
+        jobs::list()
+            .into_iter()
+            .map(|j| Job {
+                running: j.running(),
+                seconds: j.finished.unwrap_or_else(std::time::Instant::now).duration_since(j.started).as_secs(),
+                id: j.id,
+                thread_id: j.thread_id,
+                command: j.command,
+                stopped: j.stopped,
+                exit: j.exit,
+            })
+            .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_web_links_open() {
+        assert!(web_url("https://strobes.co/x").is_ok());
+        for bad in ["file:///etc/passwd", "javascript:alert(1)", "vscode://x", "/etc/passwd"] {
+            assert!(web_url(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn ids_cannot_reach_other_paths() {
+        assert!(uuid("../../x").is_err());
+        assert!(workspace_folder("../../../tmp").is_err());
+    }
+
+    #[test]
+    fn files_stay_in_their_folder() {
+        let root = std::env::temp_dir().join(format!("inside-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        assert_eq!(inside(&root, "docs/a.md").unwrap(), root.join("docs/a.md"));
+        for bad in ["", "../x", "/etc/x", "a/../../x"] {
+            assert!(inside(&root, bad).is_err(), "{bad}");
+        }
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink("/tmp", root.join("out")).unwrap();
+            assert!(inside(&root, "out/x").is_err());
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn uploads_get_a_free_name() {
+        assert_eq!(free_name("a.md", &[]), "a.md");
+        assert_eq!(free_name("a.md", &["a.md", "a-2.md"]), "a-3.md");
+        assert_eq!(free_name(".env", &[".env"]), ".env-2");
+    }
+
+    #[test]
+    fn events_are_slimmed() {
+        assert!(slim(json!({"type": "agent.input", "payload": {}})).is_none());
+        let big = json!({"type": "tool.output", "payload": {"result": {"out": ["é".repeat(MAX_TEXT)], "ok": true}}});
+        let big = slim(big).unwrap();
+        assert!(big["payload"]["result"]["out"][0].as_str().unwrap().ends_with("… (cut)"));
+        assert_eq!(big["payload"]["result"]["ok"], true);
+        let rows = json!({"type": "tool.output", "payload": {"result": vec![1; MAX_ROWS + 9]}});
+        assert_eq!(slim(rows).unwrap()["payload"]["result"].as_array().unwrap().len(), MAX_ROWS);
+    }
+}

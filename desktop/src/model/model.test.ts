@@ -1,0 +1,216 @@
+import { describe, expect, it } from 'vitest';
+import type { Approval, Finding, SavedEvent, Thread } from '../api';
+import { parsePairs, splitCommand } from './command';
+import { explain } from './errors';
+import { buildFeed } from './feed';
+import { groupTasks, listRequests, shortAge, tasksSentence } from './tasks';
+import { appendLive, buildTranscript, mergeEvents, nextAfterSeq, pruneLive, splitWork, stepsSummary, toTurns } from './transcript';
+import { codeHeadline, isMarkdown, stripAnsi, toolSummary, toolTitle } from './tools';
+
+let seq = 0;
+const ev = (type: string, payload: Record<string, unknown> = {}, more: Partial<SavedEvent> = {}): SavedEvent => {
+    seq += 1;
+    return { id: `e${seq}`, seq, ts: null, type, actor: 'agent', agentName: 'Main', taskId: null, payload, ...more };
+};
+const build = (...events: SavedEvent[]) => buildTranscript(mergeEvents(new Map(), events));
+const thread = (id: string, status: string): Thread => ({
+    id, status, title: `Task: ${id}`, created_at: '2026-01-01T00:00:00Z', updated_at: '2026-01-02T00:00:00Z',
+});
+const approval = (id: string, thread_id: string): Approval => ({ id, thread_id, module: 'assets', summary: `Create ${id}`, created_at: null });
+
+describe('transcript', () => {
+    it('pairs a call with its result, also when saved out of order', () => {
+        const start = ev('tool.start', { callId: 'c', toolName: 'execute_command', arguments: { command: 'id' } });
+        const out = ev('tool.output', { callId: 'c', toolName: 'execute_command', result: 'root', durationMs: 5 });
+        const { items } = build(out, start);
+        expect(items).toHaveLength(1);
+        expect(items[0]).toMatchObject({ kind: 'tool', state: 'done', args: { command: 'id' }, result: 'root', ms: 5 });
+    });
+
+    it('opens whatever shape an event has', () => {
+        const odd: unknown[] = [null, 0, 'x', [], [null], { a: null }, { fields: {} }, { fields: [null, 1, { options: [null] }] }, { nodes: [null], ui_id: 4 }];
+        const keys = ['formSchema', 'result', 'arguments', 'text', 'callId', 'interruptId', 'approvalId', 'title', 'toolName', 'name', 'error', 'taskId'];
+        const types = ['interrupt.requested', 'tool.start', 'tool.output', 'tool.failed', 'approval.requested', 'task.started', 'artifact.ready', 'message.created', 'run.failed', ''];
+        const events = types.flatMap((t) => keys.flatMap((k) => odd.map((v) => ev(t, { interruptId: 'i', approvalId: 'a', callId: `${k}${JSON.stringify(v)}`, toolName: 'render_ui', [k]: v }))));
+        events.push(ev(null as unknown as string), { ...ev('tool.start'), payload: null as unknown as Record<string, unknown> });
+        const last = ev('message.created', { text: 'still here' }, { actor: 'user' });
+        const all = build(...events, last);
+        expect(all.items.at(-1)).toMatchObject({ kind: 'user', text: 'still here' });
+        expect(() => toTurns(all.items)).not.toThrow();
+        // The question itself is still asked.
+        expect(build(ev('interrupt.requested', { interruptId: 'q', formSchema: { fields: { a: 1 } } })).question?.fields).toHaveLength(1);
+    });
+
+    it('keeps a sub-agent apart from the conversation', () => {
+        const sub = { taskId: 'task_1', agentName: 'Web Pentest Agent' };
+        const { items } = build(
+            ev('message.created', { text: 'go' }, { actor: 'user' }),
+            ev('task.started', { title: 'Supervising' }, { taskId: 'supervisor' }),
+            ev('task.started', { title: 'Test login' }, sub),
+            ev('tool.start', { callId: 'x', toolName: 'browser_open', arguments: { url: 'https://a' } }, sub),
+            ev('message.segment.completed', { text: 'Done' }, sub),
+            ev('task.completed', { title: 'Test login' }, sub),
+        );
+        expect(items.map((i) => i.kind)).toEqual(['user', 'agent']);
+        expect(items[1]).toMatchObject({ name: 'Web Pentest Agent', title: 'Test login', state: 'done' });
+        expect(items[1].kind === 'agent' && items[1].items).toHaveLength(2);
+    });
+
+    it('asks a question until it is answered', () => {
+        const ask = ev('interrupt', {
+            status: 'requested', interruptId: 'i', title: 'Method?',
+            formSchema: { fields: [{ key: 'm', type: 'select', options: ['a', { value: 'b', label: 'B' }] }] },
+        });
+        const open = build(ask);
+        expect(open.question?.fields[0].options).toEqual([{ label: 'a', value: 'a' }, { label: 'B', value: 'b' }]);
+        expect(build(ask, ev('interrupt', { status: 'responded', interruptId: 'i' })).question).toBeUndefined();
+        expect(build(ask, ev('run.canceled')).question).toBeUndefined();
+        // A run that parks on its question also ends; the question stays.
+        expect(build(ask, ev('run.completed')).question).toBeDefined();
+    });
+
+    it('ends what was cut off with its run', () => {
+        const { items } = build(ev('tool.start', { callId: 'c', toolName: 'x' }), ev('run.failed', { error: 'boom' }));
+        expect(items).toMatchObject([{ state: 'failed' }, { kind: 'note', text: 'boom' }]);
+    });
+
+    it('merges overlapping reads and keeps identity when nothing is new', () => {
+        const a = ev('run.started');
+        const first = mergeEvents(new Map(), [a]);
+        expect(mergeEvents(first, [a])).toBe(first);
+        expect(nextAfterSeq(first)).toBe(Math.max(0, a.seq - 250));
+    });
+
+    it('collects what an agent draws, and marks commands that failed', () => {
+        const ui = (nodes: unknown[]) => ev('tool.output', { callId: `u${seq}`, toolName: 'render_ui', result: { ui_id: 'a', nodes } });
+        const { items } = build(ui([1]), ui([2]), ev('tool.output', { callId: 'f', toolName: 'execute_command', result: { success: false } }));
+        expect(items).toMatchObject([{ kind: 'ui', nodes: [1, 2] }, { kind: 'tool', state: 'failed' }]);
+    });
+});
+
+describe('turns', () => {
+    it('folds what was done between messages', () => {
+        const tool = (id: string, toolName: string) => ev('tool.output', { callId: id, toolName, result: 'x' });
+        const { items } = build(
+            ev('message.created', { text: 'go' }, { actor: 'user' }),
+            ev('thinking.completed', { text: 'hm' }), tool('1', 'execute_command'), tool('2', 'load_skill'),
+            ev('message.segment.completed', { text: 'Done' }), tool('3', 'execute_code'),
+            ev('message.created', { text: 'more' }, { actor: 'user' }),
+        );
+        const turns = toTurns(items);
+        expect(turns.map((t) => t.kind)).toEqual(['user', 'agent', 'user']);
+        const blocks = turns[1].kind === 'agent' ? turns[1].blocks : [];
+        expect(blocks.map((b) => b.kind)).toEqual(['steps', 'text', 'steps']);
+        expect(blocks[0].kind === 'steps' && stepsSummary(blocks[0].steps)).toBe('Ran 1 command and 1 other step');
+    });
+});
+
+describe('what a call is for', () => {
+    it('looks past the setup of a cell', () => {
+        expect(codeHeadline('import os, json\nWS=os.path.expanduser("~/.strobes/workspace")\nd=json.load(open(x))')).toBe('d=json.load(open(x))');
+        expect(codeHeadline('WS="/opt/x/.strobes/workspace"\n# ---- \n# Which routes deny the guest?\nx=1')).toBe('Which routes deny the guest?');
+        expect(codeHeadline('import os\nprint("=== java-services subdirs ===")\nf()')).toBe('java-services subdirs');
+        expect(codeHeadline('')).toBe('');
+    });
+    it('names calls', () => {
+        expect(toolSummary('execute_command', { command: 'cd ~/.strobes/workspace && ls recon/' })).toBe('ls recon/');
+        expect(toolTitle('load_skill', { slug: 'api-pentest' })).toBe('Loaded skill api-pentest');
+        expect(toolTitle('some_new_tool', { limit: 3 })).toBe('Some new tool');
+    });
+    it('tells documents from output', () => {
+        expect(isMarkdown('# Scope\n\n## In\n- a')).toBe(true);
+        expect(isMarkdown('# comment\nx = 1')).toBe(false);
+        expect(stripAnsi('\u001b[32mok\u001b[0m')).toBe('ok');
+    });
+});
+
+describe('a finished turn', () => {
+    it('keeps the answer and folds the way there', () => {
+        const turns = toTurns(build(
+            ev('message.segment.completed', { text: 'Let me look' }), ev('tool.output', { callId: '1', toolName: 'execute_code', result: 'x' }),
+            ev('approval.requested', { approvalId: 'p', summary: 'Create' }), ev('message.segment.completed', { text: 'The answer' }),
+            ev('tool.output', { callId: '2', toolName: 'scratchpad', result: 'x' }),
+        ).items);
+        const blocks = turns[0].kind === 'agent' ? turns[0].blocks : [];
+        const kinds = (pending: string[]) => splitWork(blocks, new Set(pending)).shown.map((b) => b.kind);
+        expect(kinds([])).toEqual(['text']);
+        expect(kinds(['p'])).toEqual(['approval', 'text']);
+    });
+});
+
+describe('live text', () => {
+    it('grows per writer and gives way to the saved message', () => {
+        let live = appendLive([], { taskId: '', thinking: false, text: 'Hel' });
+        live = appendLive(live, { taskId: '', thinking: false, text: 'lo' });
+        live = appendLive(live, { taskId: 't', thinking: false, text: 'Other' });
+        expect(live).toHaveLength(2);
+        expect(pruneLive(live, [ev('message.segment.completed', { text: 'Hello' })])).toMatchObject([{ text: 'Other' }]);
+        expect(pruneLive(live, [ev('run.started')])).toBe(live);
+    });
+});
+
+describe('tasks', () => {
+    const threads = [thread('a', 'running'), thread('b', 'completed'), thread('c', 'queued'), thread('d', 'interrupted')];
+
+    it('groups by what is going on; an open approval waits whatever the run says', () => {
+        const g = groupTasks(threads, [approval('p', 'b')]);
+        expect(g.active.map((t) => [t.id, t.state])).toEqual([['a', 'running'], ['b', 'waiting'], ['d', 'waiting']]);
+        expect(tasksSentence(g)).toBe('1 task running, 2 waiting for you and 1 up next.');
+        expect(tasksSentence(groupTasks([], []))).toBe('Nothing is running right now.');
+    });
+
+    it('lists one request per task', () => {
+        const r = listRequests(threads, [approval('p', 'b'), approval('q', 'a'), approval('r', 'a')]);
+        expect(r.map((x) => [x.threadId, x.title, x.approvalId])).toEqual([
+            ['b', 'Create p', 'p'],
+            ['a', 'Approve 2 actions', undefined],
+            ['d', 'The agent has a question', undefined],
+        ]);
+    });
+
+    it('ages', () => {
+        const now = Date.parse('2026-01-03T00:00:00Z');
+        expect(shortAge('2026-01-02T23:54:00Z', now)).toBe('6m');
+        expect(shortAge('2026-01-01T00:00:00Z', now)).toBe('2d');
+        expect(shortAge(null, now)).toBe('');
+    });
+});
+
+describe('feed', () => {
+    it('groups neighbours, newest last', () => {
+        const f = (id: number, created: string) => ({ id, created }) as Finding;
+        const done = { id: 't', title: 'T', state: 'done' as const, since: '2026-01-01T05:00:00Z' };
+        const feed = buildFeed([f(1, '2026-01-01T10:00:00Z'), f(2, '2026-01-01T09:00:00Z')], [done]);
+        expect(feed.map((e) => [e.kind, e.items.length])).toEqual([['finished', 1], ['findings', 2]]);
+    });
+});
+
+describe('adding a server', () => {
+    it('splits a command as a shell does', () => {
+        expect(splitCommand(`npx -y "@a/b c" --x='1 2' a\\ b ""`)).toEqual(['npx', '-y', '@a/b c', '--x=1 2', 'a b', '']);
+        expect(splitCommand('  ')).toEqual([]);
+    });
+    it('reads variables and headers as they are copied', () => {
+        expect(parsePairs('export A=b=c\n\nD="e f"', false)).toEqual({ pairs: { A: 'b=c', D: 'e f' }, bad: '' });
+        expect(parsePairs('Authorization: Bearer a:b', true).pairs).toEqual({ Authorization: 'Bearer a:b' });
+        expect(parsePairs('oops', false).bad).toBe('oops');
+    });
+});
+
+describe('errors', () => {
+    it('says what a person can do about it', () => {
+        const kind = (raw: string) => explain(raw).kind;
+        expect(kind('HTTP 401: Incorrect authentication credentials.')).toBe('expired');
+        expect(kind('Couldn\'t connect to the task: HTTP error: 401 Unauthorized')).toBe('expired');
+        expect(kind('GET /v1/x timed out or failed to connect: error sending request for url (https://a.test/x)')).toBe('offline');
+        expect(kind('HTTP 503: upstream')).toBe('server');
+        expect(explain('GET https://a.test/x -> 502 Bad Gateway').text).toContain('502');
+        // Reached, whatever it says; and what was typed is named.
+        for (const said of ['HTTP 409: The sandbox timed out', 'HTTP 400: Certificate file is required']) expect(explain(said)).toEqual({ kind: 'other', text: said });
+        expect(explain('couldn\'t reach https://strobes.acme.test: error sending request for url (x): client error (Connect): invalid peer certificate: UnknownIssuer').text).toContain('certificate of https://strobes.acme.test');
+        expect(explain('couldn\'t reach https://ap.strobes.co: error sending request for url (x): dns error').text).toContain('https://ap.strobes.co can’t be reached');
+        // Its own words stay, and a number isn't always a status.
+        for (const own of ['Budget exceeded', 'HTTP 403: You can\'t approve here', 'Task 401 is gone.', 'a.png is over 25 MB.']) expect(explain(own)).toEqual({ kind: 'other', text: own });
+        expect(explain('error sending request for url (https://a.test/organizations/123/x)').text).not.toContain('a.test');
+    });
+});

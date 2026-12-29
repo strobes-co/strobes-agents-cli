@@ -1,0 +1,413 @@
+/** The app's own small controls: buttons, tooltips, menus, dialogs, icons of state. */
+
+import { Checkmark, CheckmarkOutline, CircleDash, ErrorFilled, StopOutline, WarningAltFilled } from '@carbon/icons-react';
+import { AnimatePresence, motion } from 'motion/react';
+import React, { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import { STATE_LABEL, type TaskState } from '../model/tasks';
+import { fade, fold, move, pop } from './motion';
+
+type Side = 'top' | 'bottom' | 'left' | 'right';
+
+export const cx = (...names: (string | false | null | undefined)[]) => names.filter(Boolean).join(' ');
+
+// ---- Tooltip ----
+
+/** Once one has shown, the next ones show at once: the person is looking around. */
+let lastTip = 0;
+const TIP_DELAY = 550;
+
+export const Tip: React.FC<{ label: string; side?: Side; keys?: string; children: React.ReactElement<object> }> = ({
+    label, side = 'bottom', keys, children,
+}) => {
+    const [at, setAt] = useState<DOMRect | null>(null);
+    const timer = useRef(0);
+    const host = useRef<HTMLSpanElement>(null);
+    const hide = useCallback(() => {
+        window.clearTimeout(timer.current);
+        setAt((a) => {
+            if (a) lastTip = Date.now();
+            return null;
+        });
+    }, []);
+    const show = () => {
+        window.clearTimeout(timer.current);
+        const wait = Date.now() - lastTip < 400 ? 0 : TIP_DELAY;
+        timer.current = window.setTimeout(() => {
+            const el = host.current?.firstElementChild;
+            if (el) setAt(el.getBoundingClientRect());
+        }, wait);
+    };
+    useEffect(() => () => window.clearTimeout(timer.current), []);
+    const style = at && {
+        top: { left: at.left + at.width / 2, top: at.top - 8 },
+        bottom: { left: at.left + at.width / 2, top: at.bottom + 8 },
+        left: { left: at.left - 8, top: at.top + at.height / 2 },
+        right: { left: at.right + 8, top: at.top + at.height / 2 },
+    }[side];
+    return (
+        <span className="tip-host" ref={host} onPointerEnter={show} onPointerLeave={hide} onPointerDown={hide}>
+            {children}
+            {createPortal(
+                <AnimatePresence>
+                    {style && (
+                        <div className={`tip tip--${side}`} style={style} key="tip">
+                            <motion.span initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={{ duration: 0.12 }}>
+                                {label}
+                                {keys && <kbd>{keys}</kbd>}
+                            </motion.span>
+                        </div>
+                    )}
+                </AnimatePresence>,
+                document.body,
+            )}
+        </span>
+    );
+};
+
+// ---- Buttons ----
+
+type ButtonProps = React.ButtonHTMLAttributes<HTMLButtonElement> & { look?: 'plain' | 'solid' | 'line' | 'danger' };
+
+export const Button: React.FC<ButtonProps> = ({ look = 'plain', className, ...rest }) => (
+    <button type="button" className={cx('btn', `btn--${look}`, className)} {...rest} />
+);
+
+export const IconButton: React.FC<
+    React.ButtonHTMLAttributes<HTMLButtonElement> & { label: string; side?: Side; keys?: string }
+> = ({ label, side, keys, className, ...rest }) => (
+    <Tip label={label} side={side} keys={keys}>
+        <button type="button" aria-label={label} className={cx('icon-btn', className)} {...rest} />
+    </Tip>
+);
+
+// ---- State ----
+
+export const Spinner: React.FC<{ size?: number }> = ({ size = 14 }) => (
+    <svg className="spinner" width={size} height={size} viewBox="0 0 16 16" role="img" aria-label="Running">
+        <circle cx="8" cy="8" r="6.25" />
+        <circle cx="8" cy="8" r="6.25" pathLength="100" />
+    </svg>
+);
+
+/** Carbon's status icons: shape and colour together, never colour alone. */
+const STATE_ICON = { waiting: WarningAltFilled, queued: CircleDash, idle: CircleDash, done: CheckmarkOutline, failed: ErrorFilled, stopped: StopOutline };
+export const StateIcon: React.FC<{ state: Exclude<TaskState, 'running'> }> = ({ state }) => {
+    const Icon = STATE_ICON[state];
+    return <Icon size={16} className={`state__${state}`} />;
+};
+
+/** One mark that turns into the next as a task moves on. */
+export const StateMark: React.FC<{ state: TaskState }> = ({ state }) => (
+    <span className="state" title={STATE_LABEL[state]}>
+        <AnimatePresence mode="popLayout" initial={false}>
+            <motion.span
+                key={state}
+                initial={{ opacity: 0 }}
+                animate={{ opacity: 1 }}
+                exit={{ opacity: 0 }}
+                transition={pop}
+            >
+                {state === 'running' ? <Spinner size={16} /> : <StateIcon state={state} />}
+            </motion.span>
+        </AnimatePresence>
+    </span>
+);
+
+export const Severity: React.FC<{ label: string }> = ({ label }) => <i className={`severity severity--${label.toLowerCase()}`} />;
+
+/** A number that rolls to its next value. */
+export const Count: React.FC<{ value: number | string }> = ({ value }) => (
+    <span className="count">
+        <AnimatePresence mode="popLayout" initial={false}>
+            <motion.span key={value} initial={{ y: 8, opacity: 0 }} animate={{ y: 0, opacity: 1 }} exit={{ y: -8, opacity: 0 }} transition={pop}>
+                {value}
+            </motion.span>
+        </AnimatePresence>
+    </span>
+);
+
+/** Opens to its content's own height. */
+export const Fold: React.FC<{ open: boolean; children: React.ReactNode }> = ({ open, children }) => (
+    <AnimatePresence initial={false}>
+        {open && (
+            <motion.div
+                className="fold"
+                initial={{ height: 0, opacity: 0 }}
+                animate={{ height: 'auto', opacity: 1 }}
+                exit={{ height: 0, opacity: 0 }}
+                transition={fold}
+            >
+                {children}
+            </motion.div>
+        )}
+    </AnimatePresence>
+);
+
+// ---- Menu ----
+
+export interface Option<T> {
+    value: T;
+    label: string;
+    hint?: string;
+    icon?: React.ReactNode;
+}
+
+export interface OptionGroup<T> {
+    label?: string;
+    value?: T;
+    options: Option<T>[];
+    onPick: (value: T) => void;
+}
+
+interface MenuProps {
+    label: string;
+    trigger: React.ReactNode;
+    // Each group picks its own kind of thing.
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    groups: OptionGroup<any>[];
+    align?: 'start' | 'end';
+    className?: string;
+    /** Shows a search field over long lists. */
+    search?: string;
+    /** A second, short choice under the list; picking in it keeps the menu open. */
+    /** Something to know before picking. */
+    note?: string;
+    footer?: { label: string; value: string; options: { value: string; label: string }[]; onPick: (value: string) => void };
+}
+
+export const Menu: React.FC<MenuProps> = ({ label, trigger, groups, align = 'start', className, search, note, footer }) => {
+    const [at, setAt] = useState<{ x: number; y: number; up: boolean; width: number } | null>(null);
+    const [query, setQuery] = useState('');
+    const button = useRef<HTMLButtonElement>(null);
+    const list = useRef<HTMLDivElement>(null);
+    const id = useId();
+    const open = () => {
+        const r = button.current!.getBoundingClientRect();
+        const up = r.top > window.innerHeight / 2;
+        setQuery('');
+        setAt({ x: align === 'end' ? window.innerWidth - r.right : r.left, y: up ? window.innerHeight - r.top : r.bottom, up, width: r.width });
+    };
+    const close = (refocus = true) => {
+        setAt(null);
+        if (refocus) button.current?.focus({ preventScroll: true });
+    };
+    const isOpen = at !== null;
+    useLayoutEffect(() => {
+        if (!isOpen) return;
+        const first = list.current?.querySelector<HTMLElement>('input, [aria-checked="true"], [role="menuitemradio"]');
+        first?.focus({ preventScroll: true });
+        list.current?.querySelector('[aria-checked="true"]')?.scrollIntoView({ block: 'nearest' });
+    }, [isOpen]);
+
+    const onKeyDown = (e: React.KeyboardEvent) => {
+        if (e.key === 'Escape' || e.key === 'Tab') {
+            e.preventDefault();
+            e.stopPropagation();
+            close();
+        }
+        if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+        e.preventDefault();
+        const items = [...(list.current?.querySelectorAll<HTMLElement>('[role="menuitemradio"]') ?? [])];
+        const now = items.indexOf(document.activeElement as HTMLElement);
+        items[(now + (e.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length]?.focus();
+    };
+    const needle = query.trim().toLowerCase();
+    return (
+        <>
+            <button ref={button} type="button" className={cx('menu-btn', className)} aria-label={label} aria-haspopup="menu" aria-expanded={isOpen} aria-controls={id} onClick={() => (isOpen ? close() : open())}>
+                {trigger}
+            </button>
+            {createPortal(
+                <AnimatePresence>
+                    {at && (
+                        <div className="menu-layer" key="menu" onPointerDown={(e) => e.target === e.currentTarget && close(false)}>
+                            <motion.div
+                                ref={list}
+                                className="menu"
+                                style={{
+                                    [align === 'end' ? 'right' : 'left']: at.x,
+                                    [at.up ? 'bottom' : 'top']: at.y,
+                                    minWidth: Math.max(200, at.width),
+                                    transformOrigin: `${align === 'end' ? 'right' : 'left'} ${at.up ? 'bottom' : 'top'}`,
+                                }}
+                                initial={{ opacity: 0, y: at.up ? 4 : -4 }}
+                                animate={{ opacity: 1, y: 0 }}
+                                exit={{ opacity: 0, transition: { duration: 0.07 } }}
+                                transition={pop}
+                                onKeyDown={onKeyDown}
+                            >
+                                {search && (
+                                    <input className="menu__search" placeholder={search} aria-label={search} value={query} onChange={(e) => setQuery(e.target.value)} />
+                                )}
+                                <div className="menu__scroll" id={id} role="menu" aria-label={label}>
+                                    {groups.map((g, i) => {
+                                        const options = g.options.filter((o) => !needle || o.label.toLowerCase().includes(needle));
+                                        return options.length > 0 && (
+                                            <div key={g.label ?? i} role="group" aria-label={g.label}>
+                                                {g.label && <p>{g.label}</p>}
+                                                {options.map((o) => (
+                                                    <button
+                                                        key={String(o.value)}
+                                                        type="button"
+                                                        role="menuitemradio"
+                                                        aria-checked={o.value === g.value}
+                                                        onPointerMove={(e) => !search && e.currentTarget.focus({ preventScroll: true })}
+                                                        onClick={() => {
+                                                            close();
+                                                            g.onPick(o.value);
+                                                        }}
+                                                    >
+                                                        {o.icon}
+                                                        <span>{o.label}{o.hint && <small>{o.hint}</small>}</span>
+                                                        {o.value === g.value && <Checkmark size={16} />}
+                                                    </button>
+                                                ))}
+                                            </div>
+                                        );
+                                    })}
+                                </div>
+                                {note && <p className="menu__note">{note}</p>}
+                                {footer && (
+                                    <div className="menu__footer">
+                                        <p>{footer.label}</p>
+                                        <Segments label={footer.label} value={footer.value} options={footer.options} onChange={footer.onPick} />
+                                    </div>
+                                )}
+                            </motion.div>
+                        </div>
+                    )}
+                </AnimatePresence>,
+                document.body,
+            )}
+        </>
+    );
+};
+
+// ---- Dialog ----
+
+export const Dialog: React.FC<{
+    open: boolean;
+    title: string;
+    hideTitle?: boolean;
+    className?: string;
+    onClose: () => void;
+    children: React.ReactNode;
+}> = ({ open, title, hideTitle, className, onClose, children }) => {
+    const box = useRef<HTMLDivElement>(null);
+    const back = useRef<Element | null>(null);
+    const closeRef = useRef(onClose);
+    closeRef.current = onClose;
+    useEffect(() => {
+        if (!open) return undefined;
+        back.current = document.activeElement;
+        const el = box.current;
+        (el?.querySelector<HTMLElement>('[autofocus], input, textarea') ?? el)?.focus();
+        const onKey = (e: KeyboardEvent) => {
+            if (e.key === 'Escape') {
+                e.stopPropagation();
+                closeRef.current();
+            }
+            if (e.key !== 'Tab' || !el) return;
+            // Focus stays inside while it is open.
+            const all = [...el.querySelectorAll<HTMLElement>('button, input, textarea, select, a[href], [tabindex]')]
+                .filter((x) => x.tabIndex >= 0 && !(x as HTMLButtonElement).disabled && x.getClientRects().length > 0);
+            const now = document.activeElement;
+            const [first, last] = [all[0], all[all.length - 1]];
+            // On its text, or nowhere, counts as before the first.
+            const isLoose = !now || !all.includes(now as HTMLElement);
+            if (e.shiftKey ? now === first || isLoose : now === last || isLoose) {
+                e.preventDefault();
+                (e.shiftKey ? last : first)?.focus();
+            }
+        };
+        document.addEventListener('keydown', onKey);
+        return () => {
+            document.removeEventListener('keydown', onKey);
+            if (back.current instanceof HTMLElement) back.current.focus({ preventScroll: true });
+        };
+    }, [open]);
+    return createPortal(
+        <AnimatePresence>
+            {open && (
+                <motion.div
+                    className="scrim"
+                    initial={{ opacity: 0 }}
+                    animate={{ opacity: 1 }}
+                    exit={{ opacity: 0 }}
+                    transition={fade}
+                    onPointerDown={(e) => e.target === e.currentTarget && onClose()}
+                >
+                    <motion.div
+                        ref={box}
+                        role="dialog"
+                        aria-modal
+                        aria-label={title}
+                        tabIndex={-1}
+                        className={cx('dialog', className)}
+                        initial={{ opacity: 0, y: -24 }}
+                        animate={{ opacity: 1, y: 0 }}
+                        exit={{ opacity: 0, y: -12, transition: { duration: 0.11 } }}
+                        transition={move}
+                    >
+                        {!hideTitle && <h2>{title}</h2>}
+                        {children}
+                    </motion.div>
+                </motion.div>
+            )}
+        </AnimatePresence>,
+        document.body,
+    );
+};
+
+export interface Ask {
+    title: string;
+    body: string;
+    action: string;
+    /** Adds something; nothing is lost. */
+    isSafe?: boolean;
+    run: () => void;
+}
+
+/** "Are you sure", for what can't be taken back. */
+export const Confirm: React.FC<{ ask: Ask | null; onClose: () => void }> = ({ ask, onClose }) => {
+    // Its words stay while it fades.
+    const last = useRef(ask);
+    if (ask) last.current = ask;
+    const shown = last.current;
+    return (
+        <Dialog open={!!ask} title={shown?.title ?? ''} onClose={onClose}>
+            <p>{shown?.body}</p>
+            <div className="dialog__actions">
+                <Button look="line" onClick={onClose}>Cancel</Button>
+                <Button look={shown?.isSafe ? 'solid' : 'danger'} onClick={() => { shown?.run(); onClose(); }}>{shown?.action}</Button>
+            </div>
+        </Dialog>
+    );
+};
+
+export const Switch: React.FC<{ on: boolean; label: string; disabled?: boolean; onChange: (on: boolean) => void }> = ({ on, label, disabled, onChange }) => (
+    <button type="button" role="switch" aria-checked={on} aria-label={label} className="switch" disabled={disabled} onClick={() => onChange(!on)}>
+        <motion.i layout transition={pop} />
+    </button>
+);
+
+/** A choice of few, with the mark gliding between them. */
+export const Segments = <T extends string>({ label, value, options, onChange }: {
+    label: string;
+    value: T;
+    options: { value: T; label: string }[];
+    onChange: (value: T) => void;
+}) => {
+    const id = useId();
+    return (
+        <div className="segments" role="radiogroup" aria-label={label}>
+            {options.map((o) => (
+                <button key={o.value} type="button" role="radio" aria-checked={o.value === value} onClick={() => onChange(o.value)}>
+                    {o.value === value && <motion.i layoutId={id} transition={move} />}
+                    <span>{o.label}</span>
+                </button>
+            ))}
+        </div>
+    );
+};

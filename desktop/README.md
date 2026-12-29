@@ -1,0 +1,75 @@
+# Strobes desktop
+
+The agents CLI with a window: workspaces, live tasks, approvals, findings, and
+the commands agents run on this computer.
+
+It is a [Tauri](https://tauri.app) app. The Rust side (`src-tauri/`) uses
+`strobes_core`, the same code as the terminal client; the page (`src/`) is React
+in the Carbon Design System: Gray 100 and White themes, IBM Plex, square corners,
+Carbon's icons and motion curves. Colours are Carbon's tokens (`src/tokens.css`,
+written by `node scripts/tokens.mjs`); controls are in `src/ui/kit.tsx`.
+
+```bash
+npm install
+npm run tauri dev             # run it
+npm run tauri build           # app and installer, in src-tauri/target/release/bundle
+npm test                      # the page's logic
+(cd src-tauri && cargo test)  # the backend, against a stand-in server
+```
+
+Needs Rust and Node 22 or later; on Linux also
+[Tauri's packages](https://tauri.app/start/prerequisites/#linux).
+
+## Giving it to others
+
+`.github/workflows/desktop.yml` builds the installers for macOS, Windows and Linux:
+for each pull request that touches the app (Artifacts of the run) and for each
+release. By hand, on a Mac:
+
+```bash
+rustup target add x86_64-apple-darwin
+npm run tauri build -- --target universal-apple-darwin   # Apple silicon and Intel
+```
+
+A build is signed only for the Mac it is made on (`signingIdentity: "-"`). Macs that
+download it will refuse to open it until it is signed with a Developer ID and
+notarized by Apple: set `APPLE_CERTIFICATE`, `APPLE_CERTIFICATE_PASSWORD`,
+`APPLE_SIGNING_IDENTITY`, `APPLE_ID`, `APPLE_PASSWORD` and `APPLE_TEAM_ID` (as
+secrets of the repository, for the workflow), and
+[Tauri does both](https://tauri.app/distribute/sign/macos/).
+
+## How it behaves
+
+- **Sign-in is shared with the terminal** (same `config.json`). Which
+  organization the window shows is its own choice, kept in `desktop.json`.
+- **Opening a task only watches it.** Its saved events are read; no connection
+  is made. This computer runs a task's commands, and approves its actions when
+  "Ask before actions" is off, only after you start the task, send it a message,
+  or click "Run here". The task is let go shortly after its run ends.
+- **A command runs once per computer**, also when the same task is open in a
+  terminal (`claims/` in the config folder). Terminals older than this change
+  don't know about claims.
+- **Commands run in the workspace's folder**, `workspaces/<id>` in the config
+  folder, kept in step with the server (`src/wsync.rs`): a small workspace whole, of
+  a large one what commands name.
+- **Shell, code and browser are this computer's.** Tasks started or continued
+  here run their commands locally, and agents drive a Chrome on this machine.
+  It has no window of its own unless Settings say so: the Browser panel shows it
+  live and passes clicks and typing on. It is found by the debugging port Chrome
+  writes into its profile (`homes/<workspace>/.strobes/browsers`).
+- **MCP servers** (Connections) are the CLI's own `mcp.json`, in Claude Code's
+  format. The page sees the names of variables and headers, never their values.
+- **Open in** hands a task to Claude Code, Codex, Gemini CLI, Cursor CLI, OpenCode
+  or the terminal client, whichever are installed. **Fix with** does the same for a
+  finding, in the folder with the code, which is asked for once per workspace. Both
+  write a Markdown file to `handoffs/` in the config folder and open a terminal; the
+  agent is told to treat its contents as information, since it quotes targets.
+  Secrets that can be told by name or shape are left out (`src-tauri/src/handoff.rs`);
+  no filter finds them all, so treat these files as sensitive.
+- **Files added to a message** go to `uploads/` in the workspace, under a free
+  name. Files agents made are shown as text or in the Finder, never opened.
+- **The page never gets the API key.** It can only call the commands listed in
+  `src-tauri/src/lib.rs`. What agents write is shown without HTML or pictures,
+  and links open in the browser.
+- On a Mac, closing the window keeps tasks running. Quitting stops the commands
+  running here.

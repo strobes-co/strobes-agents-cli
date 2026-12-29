@@ -1,0 +1,393 @@
+import { AnimatePresence, motion, MotionConfig } from 'motion/react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { api, EXPIRED, Failure, onChat, type Finding, type Run, type Session, type Thread, type Workspace } from '../api';
+import Boundary from './boundary';
+import { useBrowsers } from './browser';
+import Findings from './findings';
+import Home from './home';
+import { Button, Confirm } from './kit';
+import { page as pageMotion, slide } from './motion';
+import Palette from './palette';
+import { Panel, Rail, VIEWS, type PanelView } from './panels';
+import Settings from './settings';
+import Sidebar from './sidebar';
+import SignIn from './sign-in';
+import TaskPage from './task-page';
+import { ToastProvider, useToasts } from './toasts';
+import { Loading } from './turns';
+import { forgetTranscripts } from './use-transcript';
+import { useAttached, useJobs, useWorkspace } from './use-workspace';
+
+type Page = { kind: 'home' } | { kind: 'findings'; id: number | null } | { kind: 'task'; id: string };
+
+type Draft = string | ((now: string) => string);
+
+const PANEL_KEY = 'strobes.panel';
+const ACTIVITY_MS = 12_000;
+const RETRY_MS = 8000;
+/** Signed in, maybe to the same account again. */
+const RENEWED = 'strobes:renewed';
+
+/** Too narrow for both: the panel starts closed and lies over the page. */
+const narrow = window.matchMedia('(max-width: 1080px)');
+
+function useNarrow(): boolean {
+    const [is, setIs] = useState(narrow.matches);
+    useEffect(() => {
+        const on = () => setIs(narrow.matches);
+        narrow.addEventListener('change', on);
+        return () => narrow.removeEventListener('change', on);
+    }, []);
+    return is;
+}
+
+function savedPanel(): PanelView | null {
+    if (narrow.matches) return null;
+    const saved = localStorage.getItem(PANEL_KEY);
+    return saved === null ? 'agents' : VIEWS.find((v) => v.id === saved)?.id ?? null;
+}
+
+/** What goes on across the organization, for the sidebar. */
+function useActivity() {
+    const [runs, setRuns] = useState<Run[]>([]);
+    const [recent, setRecent] = useState<Thread[]>([]);
+    const load = useCallback(() => {
+        if (document.hidden) return;
+        api.runs().then(setRuns).catch(() => undefined);
+        api.recent().then(setRecent).catch(() => undefined);
+    }, []);
+    useEffect(() => {
+        load();
+        const timer = window.setInterval(load, ACTIVITY_MS);
+        document.addEventListener('visibilitychange', load);
+        const off = onChat((e) => {
+            if (e.kind === 'connected' || e.kind === 'finished') window.setTimeout(load, 900);
+        });
+        return () => {
+            window.clearInterval(timer);
+            document.removeEventListener('visibilitychange', load);
+            void off.then((f) => f());
+        };
+    }, [load]);
+    return { runs, recent };
+}
+
+interface WorkspaceViewProps {
+    workspace: Workspace;
+    page: Page;
+    draft: string;
+    view: PanelView | null;
+    onDraft: (text: Draft) => void;
+    onPage: (page: Page) => void;
+    onView: (view: PanelView | null) => void;
+    onFindings: (findings: Finding[]) => void;
+    onSettings: () => void;
+    hasBrowserWindow: boolean;
+}
+
+/** Keyed by workspace, so nothing of one shows in the next. */
+const WorkspaceView: React.FC<WorkspaceViewProps> = ({ workspace, page, draft, view, onDraft, onPage, onView, onFindings, onSettings, hasBrowserWindow }) => {
+    const data = useWorkspace(workspace.id);
+    const attached = useAttached();
+    const jobs = useJobs();
+    const { browsers, reload } = useBrowsers(workspace.id);
+    const isOver = useNarrow();
+    const [isFull, setIsFull] = useState(false);
+    const open = (id: string) => {
+        onPage({ kind: 'task', id });
+        setIsFull(false);
+        if (isOver) onView(null);
+    };
+    // Made narrow with a panel open: the page goes before the panel.
+    const wasOver = useRef(isOver);
+    useEffect(() => {
+        if (isOver && !wasOver.current) onView(null);
+        wasOver.current = isOver;
+    }, [isOver, onView]);
+    // An agent just opened a browser: show it, unless there is no room beside the page.
+    const known = useRef<string[] | null>(null);
+    useEffect(() => {
+        if (!browsers) return;
+        const names = browsers.map((b) => b.name);
+        const isNew = known.current && names.some((n) => !known.current!.includes(n));
+        known.current = names;
+        if (isNew && !isOver) onView('browser');
+    }, [browsers, isOver, onView]);
+    const toFinding = useCallback((id: number) => onPage({ kind: 'findings', id }), [onPage]);
+    useEffect(() => onFindings(data.findings), [data.findings, onFindings]);
+    const showsFull = isFull && !!view && !isOver;
+    return (
+        <>
+            <motion.section className="main" aria-label={workspace.name} inert={showsFull} initial={false} animate={{ opacity: showsFull ? 0 : 1, flexGrow: showsFull ? 0 : 1 }} transition={slide}>
+                <AnimatePresence mode="wait" initial={false}>
+                    <motion.div key={page.kind === 'task' ? page.id : page.kind} className="page" variants={pageMotion} initial="hidden" animate="shown" exit="gone">
+                        <Boundary of={page.kind === 'task' ? page.id : page.kind}>
+                        {page.kind === 'task' ? (
+                            <TaskPage workspaceId={workspace.id} threadId={page.id} data={data} isAttached={attached.includes(page.id)} onOpen={open} onFinding={toFinding} />
+                        ) : (
+                            <>
+                                <header className="head" data-tauri-drag-region><h1 title={workspace.name}>{page.kind === 'home' ? workspace.name : 'Findings'}</h1></header>
+                                {page.kind === 'findings' ? (
+                                    <Findings workspaceId={workspace.id} findings={data.findings} loaded={data.findingsLoaded} selected={page.id} onSelect={(id) => onPage({ kind: 'findings', id })} />
+                                ) : (
+                                    <Home workspaceId={workspace.id} data={data} text={draft} onText={onDraft} onOpen={open} onFindings={(f) => onPage({ kind: 'findings', id: f?.id ?? null })} />
+                                )}
+                            </>
+                        )}
+                        </Boundary>
+                    </motion.div>
+                </AnimatePresence>
+            </motion.section>
+            <Panel
+                workspaceId={workspace.id}
+                data={data}
+                jobs={jobs}
+                attached={attached}
+                activeThreadId={page.kind === 'task' ? page.id : null}
+                onOpen={open}
+                onFindings={() => onPage({ kind: 'findings', id: null })}
+                browsers={browsers}
+                hasBrowserWindow={hasBrowserWindow}
+                onReloadBrowsers={reload}
+                view={view}
+                isFull={showsFull}
+                isOver={isOver}
+                onFull={setIsFull}
+                onClose={() => { setIsFull(false); onView(null); }}
+            />
+            <Rail view={view} data={data} jobs={jobs} hasBrowser={!!browsers?.length} onView={onView} onSettings={onSettings} />
+        </>
+    );
+};
+
+/** Mounted once per profile, so nothing of one organization shows in another. */
+const Main: React.FC<{ session: Session; onSession: (s: Session) => void; onAddProfile: () => void }> = ({ session, onSession, onAddProfile }) => {
+    const { fail } = useToasts();
+    const [workspaces, setWorkspaces] = useState<Workspace[] | null>(null);
+    const [failed, setFailed] = useState<Failure | null>(null);
+    const [hasExpired, setHasExpired] = useState(false);
+    const [isTold, setIsTold] = useState(false);
+    const [selected, setSelected] = useState<string | null>(null);
+    const [page, setPage] = useState<Page>({ kind: 'home' });
+    const [drafts, setDrafts] = useState<Record<string, string>>({});
+    const selectedRef = useRef(selected);
+    selectedRef.current = selected;
+    const [view, setView] = useState<PanelView | null>(savedPanel);
+    const [findings, setFindings] = useState<Finding[]>([]);
+    const [overlay, setOverlay] = useState<'search' | 'settings' | null>(null);
+    const { runs, recent } = useActivity();
+
+    const load = useCallback(async () => {
+        try {
+            const list = await api.workspaces();
+            setFailed(null);
+            setWorkspaces(list);
+            // Opens where the person left off; the first list decides once.
+            setSelected((s) => s ?? list.find((w) => w.last_opened > 0)?.id ?? list[0]?.id ?? null);
+        } catch (e) {
+            setFailed(e instanceof Failure ? e : new Failure('other', e instanceof Error ? e.message : String(e)));
+        }
+    }, []);
+    useEffect(() => void load(), [load]);
+    // It comes back by itself once the server can be reached again.
+    const retries = !workspaces && !!failed && failed.kind !== 'expired';
+    useEffect(() => {
+        if (!retries) return undefined;
+        const again = () => void load();
+        const timer = window.setInterval(again, RETRY_MS);
+        window.addEventListener('online', again);
+        return () => {
+            window.clearInterval(timer);
+            window.removeEventListener('online', again);
+        };
+    }, [retries, load]);
+    // Told once; everything on screen stays to be read meanwhile.
+    useEffect(() => {
+        const on = () => setHasExpired(true);
+        const off = () => {
+            setHasExpired(false);
+            setIsTold(false);
+            void load();
+        };
+        window.addEventListener(EXPIRED, on);
+        window.addEventListener(RENEWED, off);
+        return () => {
+            window.removeEventListener(EXPIRED, on);
+            window.removeEventListener(RENEWED, off);
+        };
+    }, [load]);
+
+    const go = useCallback((id: string, next: Page = { kind: 'home' }) => {
+        setPage(next);
+        if (id === selected) return;
+        setFindings([]);
+        setSelected(id);
+        // Only remembers the order; nothing to say when that fails.
+        void api.openedWorkspace(id).catch(() => undefined);
+    }, [selected]);
+    const show = useCallback((next: PanelView | null) => {
+        setView(next);
+        if (!narrow.matches) localStorage.setItem(PANEL_KEY, next ?? '');
+    }, []);
+    const newTask = useCallback(() => {
+        setPage({ kind: 'home' });
+        window.setTimeout(() => document.querySelector<HTMLElement>('.composer textarea')?.focus(), 250);
+    }, []);
+
+    useEffect(() => {
+        const onKey = (e: KeyboardEvent) => {
+            if (!(e.metaKey || e.ctrlKey) || e.shiftKey || e.altKey) return;
+            // Signing in lies over all of this.
+            if (document.querySelector('.over')) return;
+            const act = { k: () => setOverlay((o) => (o === 'search' ? null : 'search')), n: newTask, ',': () => setOverlay('settings') }[e.key];
+            if (!act) return;
+            e.preventDefault();
+            act();
+        };
+        document.addEventListener('keydown', onKey);
+        return () => document.removeEventListener('keydown', onKey);
+    }, [newTask]);
+
+    const workspace = workspaces?.find((w) => w.id === selected);
+    const profile = session.profiles.find((p) => p.name === session.current);
+    // Made elsewhere since the list was read: read it again, once.
+    const isUnknown = !!workspaces && !!selected && !workspace;
+    const looked = useRef('');
+    const [isLooking, setIsLooking] = useState(false);
+    useEffect(() => {
+        if (!isUnknown || !selected || looked.current === selected) return;
+        looked.current = selected;
+        setIsLooking(true);
+        void load().finally(() => setIsLooking(false));
+    }, [isUnknown, selected, load]);
+    // Bound to their workspace: something that ends late must not open its task,
+    // or leave its text, in another.
+    const setPageHere = useCallback((next: Page) => {
+        if (selectedRef.current === selected) setPage(next);
+    }, [selected]);
+    const setDraftHere = useCallback((text: Draft) => setDrafts((all) => {
+        const now = all[selected ?? ''] ?? '';
+        return { ...all, [selected ?? '']: typeof text === 'function' ? text(now) : text };
+    }), [selected]);
+    const openTask = useCallback((ws: string, id: string) => go(ws, { kind: 'task', id }), [go]);
+    return (
+        <div className="app">
+            <Sidebar
+                session={session}
+                workspaces={workspaces}
+                failed={!!failed && !workspaces}
+                runs={runs}
+                recent={recent}
+                selected={selected}
+                page={page.kind}
+                activeThreadId={page.kind === 'task' ? page.id : null}
+                findingCount={findings.length}
+                onPage={(p) => setPage(p === 'home' ? { kind: 'home' } : { kind: 'findings', id: null })}
+                onSelect={go}
+                onTask={openTask}
+                onNewTask={newTask}
+                onSearch={() => setOverlay('search')}
+                onCreated={(id) => { go(id); void load(); }}
+                onProfile={(name) => void api.useProfile(name).then(onSession, fail)}
+                onAddProfile={onAddProfile}
+            />
+            {workspace ? (
+                <WorkspaceView
+                    key={workspace.id}
+                    workspace={workspace}
+                    page={page}
+                    draft={drafts[workspace.id] ?? ''}
+                    view={view}
+                    onDraft={setDraftHere}
+                    onPage={setPageHere}
+                    onView={show}
+                    onFindings={setFindings}
+                    onSettings={() => setOverlay('settings')}
+                    hasBrowserWindow={!session.hideBrowser}
+                />
+            ) : (
+                <section className="main" data-tauri-drag-region>
+                    {!workspaces && !failed && <div className="trouble"><Loading label="Opening your workspaces" /></div>}
+                    {!workspaces && failed && (
+                        <div className="trouble">
+                            <h1>{failed.kind === 'expired' ? 'Sign in again' : failed.kind === 'offline' ? 'You’re offline' : 'Something is wrong'}</h1>
+                            <p>{failed.kind === 'expired' ? `Your sign-in to ${profile?.host ?? 'Strobes'} has expired or was revoked. Your tasks and findings are safe.` : failed.message}</p>
+                            {retries && <p className="faint">Trying again every few seconds.</p>}
+                            <div className="actions">
+                                {failed.kind === 'expired' ? <Button look="solid" onClick={onAddProfile}>Sign in</Button> : <Button look="line" onClick={() => void load()}>Try now</Button>}
+                                <Button look="line" onClick={() => setOverlay('settings')}>Settings</Button>
+                            </div>
+                        </div>
+                    )}{isUnknown && (isLooking || looked.current !== selected ? <Loading label="Opening" /> : <div className="empty"><p>This workspace can’t be opened. It may have been archived, or you may not have access.</p></div>)}{workspaces?.length === 0 && <div className="empty"><p>Create a workspace to start.</p></div>}</section>
+            )}
+            <Palette
+                open={overlay === 'search'}
+                workspaces={workspaces ?? []}
+                tasks={recent}
+                findings={findings}
+                onClose={() => setOverlay(null)}
+                onWorkspace={go}
+                onTask={openTask}
+                onFinding={(id) => setPage({ kind: 'findings', id })}
+            />
+            <Confirm
+                ask={hasExpired && !isTold && !!workspaces ? { title: 'Sign in again', body: 'Your sign-in has expired or was revoked. What is on screen stays, but nothing new is loaded and messages can’t be sent.', action: 'Sign in', isSafe: true, run: onAddProfile } : null}
+                onClose={() => setIsTold(true)}
+            />
+            <Settings open={overlay === 'settings'} session={session} onSession={onSession} onClose={() => setOverlay(null)} />
+        </div>
+    );
+};
+
+const Root: React.FC = () => {
+    const { fail } = useToasts();
+    const [session, setSession] = useState<Session | null>(null);
+    const [isAdding, setIsAdding] = useState(false);
+    useEffect(() => void api.session().then(setSession).catch(fail), [fail]);
+    const isIn = session?.signedIn ?? false;
+    useEffect(() => {
+        if (!isIn) return undefined;
+        // Changed in a terminal meanwhile; the same again draws nothing.
+        const look = () => void api.session().then((s) => setSession((now) => (JSON.stringify(now) === JSON.stringify(s) ? now : s)), () => undefined);
+        window.addEventListener('focus', look);
+        return () => window.removeEventListener('focus', look);
+    }, [isIn]);
+    const done = useCallback((s: Session) => {
+        setSession(s);
+        setIsAdding(false);
+        window.dispatchEvent(new Event(RENEWED));
+    }, []);
+    const account = session?.signedIn ? `${session.current} ${session.orgId}` : '';
+    useEffect(() => forgetTranscripts, [account]);
+    if (!session) return null;
+    const isOut = !session.signedIn;
+    return (
+        <AnimatePresence mode="wait">
+            <motion.div key={isOut ? 'out' : `${session.current} ${session.orgId}`} className="root" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={{ duration: 0.18 }}>
+                {isOut ? (
+                    <SignIn onDone={done} />
+                ) : (
+                    <>
+                        <div className="root" inert={isAdding}><Main session={session} onSession={setSession} onAddProfile={() => setIsAdding(true)} /></div>
+                        {/* Over it, so what is being read or written is there again after. */}
+                        <AnimatePresence>
+                            {isAdding && (
+                                <motion.div key="again" className="over" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={{ duration: 0.18 }}>
+                                    <SignIn url={session.profiles.find((p) => p.name === session.current)?.url} onDone={done} onCancel={() => setIsAdding(false)} />
+                                </motion.div>
+                            )}
+                        </AnimatePresence>
+                    </>
+                )}
+            </motion.div>
+        </AnimatePresence>
+    );
+};
+
+const App: React.FC = () => (
+    <MotionConfig reducedMotion="user">
+        <ToastProvider><Boundary of="app"><Root /></Boundary></ToastProvider>
+    </MotionConfig>
+);
+
+export default App;
