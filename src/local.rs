@@ -27,7 +27,21 @@ fn with_workspace_home(cmd: &mut Command, home: Option<&std::path::Path>) {
 }
 
 
+/// Directories bound to one chat. The terminal client runs one chat per process
+/// and uses `STROBES_AI_SANDBOX`; the desktop app runs many at once.
+static BOUND: std::sync::RwLock<std::collections::BTreeMap<String, PathBuf>> =
+    std::sync::RwLock::new(std::collections::BTreeMap::new());
+
+/// Run `thread_id`'s commands in `dir`, whatever the environment says.
+pub fn bind_sandbox(thread_id: &str, dir: PathBuf) {
+    if let Ok(mut b) = BOUND.write() {
+        b.insert(thread_id.to_string(), dir);
+    }
+}
+
 /// Return the sandbox directory for a given thread.
+///
+/// A directory bound with [`bind_sandbox`] comes first.
 ///
 /// When a `thread_id` is present (injected by pulse.rs) each thread gets its
 /// own isolated working directory under `~/.strobes-ai/sandboxes/<thread_id>/`.
@@ -35,6 +49,9 @@ fn with_workspace_home(cmd: &mut Command, home: Option<&std::path::Path>) {
 /// Falls back to the global `STROBES_AI_SANDBOX` env override or the legacy
 /// single `~/.strobes-ai/sandbox/` path when no thread_id is available.
 pub fn sandbox_dir_for(thread_id: Option<&str>) -> PathBuf {
+    if let Some(dir) = thread_id.and_then(|t| BOUND.read().ok()?.get(t).cloned()) {
+        return dir;
+    }
     if let Ok(d) = std::env::var("STROBES_AI_SANDBOX") {
         return PathBuf::from(d);
     }
@@ -368,5 +385,19 @@ mod surface_marker_tests {
             "expected STROBES_SURFACE=cli_local in output, got: {:?}",
             result.output
         );
+    }
+}
+
+#[cfg(test)]
+mod bound_sandbox_tests {
+    use super::*;
+
+    #[test]
+    fn a_bound_thread_uses_its_own_directory() {
+        bind_sandbox("bound-a", PathBuf::from("/tmp/a"));
+        bind_sandbox("bound-b", PathBuf::from("/tmp/b"));
+        assert_eq!(sandbox_dir_for(Some("bound-a")), PathBuf::from("/tmp/a"));
+        assert_eq!(sandbox_dir_for(Some("bound-b")), PathBuf::from("/tmp/b"));
+        assert_ne!(sandbox_dir_for(Some("other")), PathBuf::from("/tmp/a"));
     }
 }

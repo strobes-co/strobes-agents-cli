@@ -215,6 +215,17 @@ async fn dial_ws(
     Ok(ws)
 }
 
+/// How a connection behaves beyond streaming.
+#[derive(Clone, Default)]
+pub struct ConnectOptions {
+    /// Watch only: never run the agent's commands on this machine and never
+    /// approve anything on its own. The default does both.
+    pub observe: bool,
+    /// Also hand over every frame as it came, for a UI that keeps its own
+    /// transcript.
+    pub raw: Option<mpsc::UnboundedSender<Value>>,
+}
+
 pub async fn connect(
     profile: &Profile,
     thread_id: &str,
@@ -222,12 +233,28 @@ pub async fn connect(
     llm_model: Option<i64>,
     reasoning_effort: Option<String>,
 ) -> Result<PulseHandle> {
+    connect_with(profile, thread_id, app_tx, llm_model, reasoning_effort, ConnectOptions::default()).await
+}
+
+pub async fn connect_with(
+    profile: &Profile,
+    thread_id: &str,
+    app_tx: mpsc::UnboundedSender<AppEvent>,
+    llm_model: Option<i64>,
+    reasoning_effort: Option<String>,
+    opts: ConnectOptions,
+) -> Result<PulseHandle> {
     let url = profile.pulse_ws_url(thread_id)?;
     crate::wsync::set_profile(profile);
     // The first connection must succeed so the caller gets a live handle.
     let ws = dial_ws(&url, profile).await?;
 
     let (out_tx, out_rx) = mpsc::unbounded_channel::<String>();
+    if !opts.observe {
+        let mut all = SENDERS.lock().unwrap_or_else(|e| e.into_inner());
+        all.retain(|(_, tx)| !tx.is_closed());
+        all.push((thread_id.to_string(), out_tx.clone()));
+    }
     let stop = Arc::new(AtomicBool::new(false));
     let stop_notify = Arc::new(Notify::new());
 
@@ -244,6 +271,7 @@ pub async fn connect(
         tokio::spawn(async move {
             let mut out_rx = out_rx;
             let mut next = Some(ws);
+            async {
             loop {
                 if stop.load(Ordering::Relaxed) {
                     break;
@@ -252,7 +280,7 @@ pub async fn connect(
                     Some(s) => s,
                     None => break,
                 };
-                run_session(sock, &mut out_rx, &out_tx, &app_tx, &stop, &stop_notify, profile.workspace_id.as_deref(), &thread_id_owned).await;
+                run_session(sock, &mut out_rx, &out_tx, &app_tx, &stop, &stop_notify, profile.workspace_id.as_deref(), &thread_id_owned, &opts).await;
                 if stop.load(Ordering::Relaxed) {
                     break;
                 }
@@ -284,6 +312,16 @@ pub async fn connect(
                     }
                 }
             }
+            }
+            .await;
+            // What it still had to say about commands goes by the chat's other
+            // connection, as after signing in with a new key.
+            out_rx.close();
+            while let Ok(frame) = out_rx.try_recv() {
+                if frame.contains("\"tool.local_") {
+                    reroute(&thread_id_owned, frame);
+                }
+            }
         });
     }
 
@@ -309,6 +347,7 @@ async fn run_session(
     stop_notify: &Arc<Notify>,
     workspace_id: Option<&str>,
     thread_id: &str,
+    opts: &ConnectOptions,
 ) {
     let (mut write, mut read) = ws.split();
     let _ = app_tx.send(AppEvent::Connected);
@@ -336,7 +375,13 @@ async fn run_session(
                         }
                     }
                     if let Ok(v) = serde_json::from_str::<Value>(&txt) {
-                        handle_frame(v, app_tx, out_tx, workspace_id, thread_id);
+                        if let Some(raw) = &opts.raw {
+                            let _ = raw.send(v.clone());
+                        }
+                        if v.to_string().contains("approval") {
+                            asks_now();
+                        }
+                        handle_frame(v, app_tx, out_tx, workspace_id, thread_id, opts.observe);
                     }
                 }
                 Some(Ok(_)) => {}
@@ -392,6 +437,101 @@ fn trim_code_preview(code: &str) -> String {
     }
 }
 
+/// What an agent asks, from the frame or the saved event that says so.
+fn question(b: &Value) -> AppEvent {
+    let id = sval(b, "interruptId").or_else(|| sval(b, "interrupt_id")).unwrap_or_default();
+    let title = sval(b, "title").unwrap_or_else(|| "Input requested".into());
+    let message = sval(b, "message").unwrap_or_default();
+    let mut fields = Vec::new();
+    if let Some(fs) = b.get("formSchema").and_then(|x| x.get("fields")).and_then(|x| x.as_array()) {
+        for f in fs {
+            let key = sval(f, "key").unwrap_or_else(|| "value".into());
+            let label = sval(f, "label").unwrap_or_else(|| key.clone());
+            let ftype = sval(f, "type").unwrap_or_else(|| "text".into());
+            // Options may be [{label, value}] or bare strings.
+            let options = f.get("options").and_then(|o| o.as_array()).map(|arr| {
+                arr.iter().map(|o| match o {
+                    Value::String(s) => (s.clone(), Value::String(s.clone())),
+                    Value::Object(m) => {
+                        let value = m.get("value").cloned().unwrap_or(Value::Null);
+                        let label = m.get("label").and_then(|l| l.as_str()).map(String::from)
+                            .unwrap_or_else(|| value.as_str().map(String::from).unwrap_or_else(|| value.to_string()));
+                        (label, value)
+                    }
+                    other => (other.to_string(), other.clone()),
+                }).collect()
+            }).unwrap_or_default();
+            let default = f.get("default").cloned().filter(|d| !d.is_null());
+            fields.push(Field { key, label, ftype, options, default });
+        }
+    }
+    if fields.is_empty() {
+        fields.push(Field { key: "value".into(), label: "response".into(), ftype: "text".into(), options: Vec::new(), default: None });
+    }
+    AppEvent::Interrupt { id, title, message, fields }
+}
+
+/// The question a chat's saved events leave open, if any: a chat opened after it
+/// was asked must be able to answer it.
+pub fn open_question(events: &[Value]) -> Option<AppEvent> {
+    let mut open: Option<&Value> = None;
+    for e in events {
+        match e["type"].as_str().unwrap_or("") {
+            "interrupt.requested" => open = Some(&e["payload"]),
+            t if t.starts_with("interrupt.") => open = open.filter(|q| q["interruptId"] != e["payload"]["interruptId"]),
+            "run.failed" | "run.canceled" => open = None,
+            _ => {}
+        }
+    }
+    open.filter(|q| q["interruptId"].is_string()).map(question)
+}
+
+/// The connections that run commands, by chat. A chat can have two here: the
+/// workflow screen's, and the one opened from it.
+static SENDERS: std::sync::Mutex<Vec<(String, mpsc::UnboundedSender<String>)>> = std::sync::Mutex::new(Vec::new());
+
+/// Send a command's result; through another connection to the chat when the one
+/// it came by was closed meanwhile, or the agent would wait for it forever.
+fn send_result(own: &mpsc::UnboundedSender<String>, thread_id: &str, frame: String) {
+    if let Err(back) = own.send(frame) {
+        reroute(thread_id, back.0);
+    }
+}
+
+fn reroute(thread_id: &str, frame: String) {
+    let mut all = SENDERS.lock().unwrap_or_else(|e| e.into_inner());
+    all.retain(|(_, tx)| !tx.is_closed());
+    if let Some((_, tx)) = all.iter().find(|(t, _)| t == thread_id) {
+        let _ = tx.send(frame);
+    }
+}
+
+/// Is this process the first on the machine to take up a request? A chat can be
+/// open in a terminal and in the desktop app at once, and the server tells both.
+fn claim(kind: &str, id: &str) -> bool {
+    claim_in(&crate::config::config_dir().join("claims"), kind, id)
+}
+
+fn claim_in(dir: &std::path::Path, kind: &str, id: &str) -> bool {
+    const KEEP: Duration = Duration::from_secs(24 * 3600);
+    if id.is_empty() || std::fs::create_dir_all(dir).is_err() {
+        return true; // nothing to tell requests apart by: run it, as ever
+    }
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        for e in entries.flatten() {
+            let old = e.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|a| a > KEEP);
+            if old {
+                let _ = std::fs::remove_file(e.path());
+            }
+        }
+    }
+    let safe: String = id.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '_' }).take(120).collect();
+    match std::fs::OpenOptions::new().write(true).create_new(true).open(dir.join(format!("{kind}-{safe}"))) {
+        Ok(_) => true,
+        Err(e) => e.kind() != std::io::ErrorKind::AlreadyExists,
+    }
+}
+
 /// Files uploaded with /attach, sent with the next message.
 static PENDING_ATTACHMENTS: std::sync::Mutex<Vec<Value>> = std::sync::Mutex::new(Vec::new());
 
@@ -431,7 +571,7 @@ fn is_hidden_call(id: Option<&str>) -> bool {
 
 /// Tools whose primary argument is code or a shell command we render verbatim
 /// (multi-line, up to a cap) rather than as a flattened one-line summary.
-pub(crate) fn is_verbatim_tool(name: &str) -> bool {
+pub fn is_verbatim_tool(name: &str) -> bool {
     matches!(
         name,
         "execute_code" | "workspace_execute_code" | "execute_command" | "workspace_execute_shell_command"
@@ -440,7 +580,7 @@ pub(crate) fn is_verbatim_tool(name: &str) -> bool {
 
 /// The detail string for a tool call: the raw code/command with newlines kept
 /// (for verbatim tools), else the concise one-line summary.
-pub(crate) fn tool_detail(tool: &str, v: &Value) -> String {
+pub fn tool_detail(tool: &str, v: &Value) -> String {
     if is_verbatim_tool(tool) {
         let key = if tool.contains("command") { "command" } else { "code" };
         if let Some(s) = v.get(key).and_then(|x| x.as_str()) {
@@ -518,7 +658,7 @@ fn generic_summary(obj: &serde_json::Map<String, Value>) -> String {
 /// the same shape): widget count + the distinct node types, plus the first
 /// heading/title text for context. e.g. "3 widgets: heading, stat, table —
 /// Findings overview".
-pub(crate) fn summarize_ui_nodes(nodes: Option<&Value>) -> String {
+pub fn summarize_ui_nodes(nodes: Option<&Value>) -> String {
     let arr = match nodes.and_then(|n| n.as_array()) {
         Some(a) if !a.is_empty() => a,
         _ => return "empty UI".to_string(),
@@ -553,7 +693,7 @@ pub(crate) fn summarize_ui_nodes(nodes: Option<&Value>) -> String {
     }
 }
 
-pub(crate) fn concise_args(tool: &str, v: &Value) -> String {
+pub fn concise_args(tool: &str, v: &Value) -> String {
     let pick = |k: &str| v.get(k).and_then(|x| x.as_str()).map(|s| s.to_string());
     let chosen = match tool {
         "execute_command" | "workspace_execute_shell_command" => pick("command"),
@@ -640,6 +780,37 @@ fn compact(v: &Value, limit: usize) -> String {
 /// approved automatically.
 pub static ASK_APPROVALS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// Where the wish to be asked comes from.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Asks {
+    /// Nobody is there to ask, as in a script: whatever ASK_APPROVALS holds.
+    AsSet = 0,
+    /// The saved setting, read each time: a chat stays open for hours while
+    /// another window or the app changes it.
+    Saved = 1,
+    /// "Always", for as long as this process runs.
+    NeverNow = 2,
+    /// Asked for here, and it couldn't be saved.
+    AlwaysNow = 3,
+}
+
+static ASKS: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(Asks::AsSet as u8);
+
+pub fn set_asks(from: Asks) {
+    ASKS.store(from as u8, Ordering::Relaxed);
+    asks_now();
+}
+
+/// Is the user to be asked before an action, as things are now?
+pub fn asks_now() -> bool {
+    let from = ASKS.load(Ordering::Relaxed);
+    if from != Asks::AsSet as u8 {
+        let ask = from == Asks::AlwaysNow as u8 || (from == Asks::Saved as u8 && crate::config::Config::asks_approvals());
+        ASK_APPROVALS.store(ask, Ordering::Relaxed);
+    }
+    ASK_APPROVALS.load(Ordering::Relaxed)
+}
+
 /// Forward job events (live lines, background completion) to the UI.
 pub fn job_sink(app_tx: mpsc::UnboundedSender<AppEvent>) -> crate::jobs::Sink {
     std::sync::Arc::new(move |e| {
@@ -650,7 +821,7 @@ pub fn job_sink(app_tx: mpsc::UnboundedSender<AppEvent>) -> crate::jobs::Sink {
     })
 }
 
-fn handle_frame(v: Value, app_tx: &mpsc::UnboundedSender<AppEvent>, out_tx: &mpsc::UnboundedSender<String>, workspace_id: Option<&str>, thread_id: &str) {
+fn handle_frame(v: Value, app_tx: &mpsc::UnboundedSender<AppEvent>, out_tx: &mpsc::UnboundedSender<String>, workspace_id: Option<&str>, thread_id: &str, observe: bool) {
     let mtype = v.get("type").and_then(|t| t.as_str()).unwrap_or("");
     match mtype {
         "message_sent" => {
@@ -680,7 +851,7 @@ fn handle_frame(v: Value, app_tx: &mpsc::UnboundedSender<AppEvent>, out_tx: &mps
             // Defensive: handle a wrapped form too.
             let inner = v.get("data").or_else(|| v.get("event")).cloned().unwrap_or(Value::Null);
             if inner.is_object() {
-                return handle_frame(inner, app_tx, out_tx, workspace_id, thread_id);
+                return handle_frame(inner, app_tx, out_tx, workspace_id, thread_id, observe);
             }
             return;
         }
@@ -697,6 +868,11 @@ fn handle_frame(v: Value, app_tx: &mpsc::UnboundedSender<AppEvent>, out_tx: &mps
     if etype == "tool" && status.as_deref() == Some("local_execute") {
         let tool_name = sval(&b, "toolName").unwrap_or_default();
         let request_id = sval(&b, "requestId").unwrap_or_default();
+        // The server sends this to every client connected to the chat. Only one
+        // may run it: not a watcher, and not a second window on this machine.
+        if observe || !claim("run", &request_id) {
+            return;
+        }
         // Inject routing metadata into every local tool call.
         // _thread_id keys the per-task sandbox directory in local.rs so each
         // workflow task (which has its own thread) gets a fully isolated
@@ -734,33 +910,60 @@ fn handle_frame(v: Value, app_tx: &mpsc::UnboundedSender<AppEvent>, out_tx: &mps
         })); }
         let app_tx = app_tx.clone();
         let out_tx = out_tx.clone();
+        let thread_id = thread_id.to_string();
+        let allowed = crate::jobs::may_run(&thread_id);
+        let shown = shown.clone();
         tokio::spawn(async move {
             let start = std::time::Instant::now();
+            let mut notes: Vec<String> = Vec::new();
             // Keep the local workspace mirror in step around commands that can
             // read or write it, the way the cloud sandbox's mount always is.
             let ws = input.get("_workspace_id").and_then(|v| v.as_str()).map(String::from);
             let syncs = matches!(tool_name.as_str(), "execute_command" | "execute_code");
+            // The server's own cells work beside the workspace, not in it.
+            let mirrors = syncs && !hidden;
             let sandbox = local::sandbox_dir_for(input.get("_thread_id").and_then(|v| v.as_str()));
-            if let (true, Some(ws)) = (syncs, ws.as_deref()) {
-                crate::wsync::before(ws, &sandbox).await;
+            if let (true, Some(ws)) = (mirrors, ws.as_deref()) {
+                // What the agent wrote: the server wraps it in code of its own.
+                let text = ["command", "code"].into_iter().find_map(|k| shown.get(k)?.as_str()).unwrap_or("");
+                notes.extend(crate::wsync::before(ws, &sandbox, text, &thread_id).await);
             }
             // Commands stream live output and can be backgrounded/interrupted.
             let ctx = (syncs && !hidden).then(|| crate::jobs::RunCtx {
                 call_id: request_id.clone(),
+                thread_id: thread_id.clone(),
+                turn: allowed.unwrap_or(0),
                 label: arg_summary.lines().next().unwrap_or("").to_string(),
-                sink: job_sink(app_tx.clone()),
+                sink: {
+                    let (tell, ws, sandbox) = (job_sink(app_tx.clone()), ws.clone(), sandbox.clone());
+                    std::sync::Arc::new(move |e| {
+                        // One left running in the background: what it made last goes too.
+                        if let (crate::jobs::JobEvent::Done { .. }, Some(ws), Ok(rt)) = (&e, &ws, tokio::runtime::Handle::try_current()) {
+                            let (ws, sandbox) = (ws.clone(), sandbox.clone());
+                            rt.spawn(async move { crate::wsync::after(&ws, &sandbox, "").await });
+                        }
+                        tell(e);
+                    })
+                },
             });
             // The user's hooks see the agent's calls (not the server's own
             // setup cells); a PreToolUse hook can block one.
-            let res = match if hidden { Ok(()) } else { crate::hooks::pre_tool(&tool_name, &input).await } {
+            let mut res = match if hidden { Ok(()) } else { crate::hooks::pre_tool(&tool_name, &input).await } {
+                Ok(()) if allowed.is_none() || crate::jobs::may_run(&thread_id) != allowed =>
+                    local::LocalResult { output: String::new(), exit_code: None, error: Some("Stopped by the user before it ran.".into()), captured_network: vec![] },
                 Ok(()) => local::run_tool_ctx(&tool_name, &input, ctx).await,
                 Err(reason) => local::LocalResult { output: String::new(), exit_code: None, error: Some(reason), captured_network: vec![] },
             };
             if !hidden {
                 crate::hooks::post_tool(&tool_name, &input, &res.output, res.error.as_deref()).await;
             }
-            if let (true, Some(ws)) = (syncs, ws.as_deref()) {
-                crate::wsync::after(ws, &sandbox).await;
+            if let (true, Some(ws)) = (mirrors, ws.as_deref()) {
+                notes.extend(crate::wsync::after(ws, &sandbox, &thread_id).await);
+            }
+            if !hidden && res.error.is_none() {
+                for note in notes {
+                    res.output.push_str(&format!("\n\n{note}"));
+                }
             }
             let ms = start.elapsed().as_millis();
             let frame = if let Some(err) = &res.error {
@@ -777,7 +980,7 @@ fn handle_frame(v: Value, app_tx: &mpsc::UnboundedSender<AppEvent>, out_tx: &mps
                     "output": res.output, "exit_code": res.exit_code, "duration_ms": ms,
                     "captured_network": res.captured_network }})
             };
-            let _ = out_tx.send(frame.to_string());
+            send_result(&out_tx, &thread_id, frame.to_string());
             let _ = app_tx.send(AppEvent::LocalToolDone {
                 name: tool_name, ms, exit: res.exit_code, err: res.error,
             });
@@ -788,13 +991,16 @@ fn handle_frame(v: Value, app_tx: &mpsc::UnboundedSender<AppEvent>, out_tx: &mps
     // Blocking approval: ask the user (/permissions ask), else auto-approve.
     if etype == "approval" && status.as_deref() == Some("requested") {
         let approval_id = sval(&b, "approvalId").or_else(|| sval(&b, "approval_id")).unwrap_or_default();
-        if ASK_APPROVALS.load(Ordering::Relaxed) {
+        if observe || ASK_APPROVALS.load(Ordering::Relaxed) {
             let _ = app_tx.send(AppEvent::ApprovalRequest {
                 id: approval_id,
                 agent: agent.unwrap_or_default(),
                 module: sval(&b, "module").unwrap_or_default(),
                 preview: sval(&b, "preview").or_else(|| sval(&b, "description")).unwrap_or_default(),
             });
+            return;
+        }
+        if !claim("approve", &approval_id) {
             return;
         }
         let _ = out_tx.send(
@@ -812,36 +1018,7 @@ fn handle_frame(v: Value, app_tx: &mpsc::UnboundedSender<AppEvent>, out_tx: &mps
     if etype == "interrupt" {
         match status.as_deref() {
             Some("requested") => {
-                let id = sval(&b, "interruptId").or_else(|| sval(&b, "interrupt_id")).unwrap_or_default();
-                let title = sval(&b, "title").unwrap_or_else(|| "Input requested".into());
-                let message = sval(&b, "message").unwrap_or_default();
-                let mut fields = Vec::new();
-                if let Some(fs) = b.get("formSchema").and_then(|x| x.get("fields")).and_then(|x| x.as_array()) {
-                    for f in fs {
-                        let key = sval(f, "key").unwrap_or_else(|| "value".into());
-                        let label = sval(f, "label").unwrap_or_else(|| key.clone());
-                        let ftype = sval(f, "type").unwrap_or_else(|| "text".into());
-                        // Options may be [{label, value}] or bare strings.
-                        let options = f.get("options").and_then(|o| o.as_array()).map(|arr| {
-                            arr.iter().map(|o| match o {
-                                Value::String(s) => (s.clone(), Value::String(s.clone())),
-                                Value::Object(m) => {
-                                    let value = m.get("value").cloned().unwrap_or(Value::Null);
-                                    let label = m.get("label").and_then(|l| l.as_str()).map(String::from)
-                                        .unwrap_or_else(|| value.as_str().map(String::from).unwrap_or_else(|| value.to_string()));
-                                    (label, value)
-                                }
-                                other => (other.to_string(), other.clone()),
-                            }).collect()
-                        }).unwrap_or_default();
-                        let default = f.get("default").cloned().filter(|d| !d.is_null());
-                        fields.push(Field { key, label, ftype, options, default });
-                    }
-                }
-                if fields.is_empty() {
-                    fields.push(Field { key: "value".into(), label: "response".into(), ftype: "text".into(), options: Vec::new(), default: None });
-                }
-                let _ = app_tx.send(AppEvent::Interrupt { id, title, message, fields });
+                let _ = app_tx.send(question(&b));
             }
             Some(other) => {
                 let _ = app_tx.send(AppEvent::Stream(StreamItem {
@@ -1054,5 +1231,97 @@ mod concise_args_tests {
         let args = json!({ "objective": "quick check" });
         let out = concise_args("run_dynamic_harness", &args);
         assert_eq!(out, "objective=\"quick check\", 0 node(s)");
+    }
+}
+
+#[cfg(test)]
+mod attach_tests {
+    use super::*;
+
+    #[test]
+    fn a_request_is_taken_up_once() {
+        let dir = std::env::temp_dir().join(format!("claims-{}", uuid::Uuid::new_v4()));
+        assert!(claim_in(&dir, "run", "r/1"));
+        assert!(!claim_in(&dir, "run", "r/1"));
+        assert!(claim_in(&dir, "approve", "r/1"));
+        assert!(claim_in(&dir, "run", "") && claim_in(&dir, "run", ""));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Watching someone's chat must not run their agent's commands here, nor
+    /// approve what it asks for.
+    #[tokio::test]
+    async fn a_watcher_runs_and_approves_nothing() {
+        let (app_tx, mut app_rx) = mpsc::unbounded_channel();
+        let (out_tx, mut out_rx) = mpsc::unbounded_channel();
+        let id = uuid::Uuid::new_v4().to_string();
+        let run = json!({"type": "tool", "data": {"status": "local_execute", "toolName": "execute_command",
+            "requestId": id, "input": {"command": "echo no"}}});
+        let ask = json!({"type": "approval", "data": {"status": "requested", "approvalId": id, "module": "assets"}});
+        handle_frame(run, &app_tx, &out_tx, None, "t", true);
+        handle_frame(ask, &app_tx, &out_tx, None, "t", true);
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(out_rx.try_recv().is_err(), "a watcher answered the server");
+        assert!(matches!(app_rx.try_recv(), Ok(AppEvent::ApprovalRequest { .. })));
+        assert!(app_rx.try_recv().is_err());
+    }
+
+    /// Stopped while it was still getting ready: it never starts.
+    #[tokio::test]
+    async fn a_command_stopped_before_it_ran_stays_stopped() {
+        let (app_tx, _app_rx) = mpsc::unbounded_channel();
+        let (out_tx, mut out_rx) = mpsc::unbounded_channel();
+        let run = json!({"type": "tool", "data": {"status": "local_execute", "toolName": "execute_command",
+            "requestId": "", "input": {"command": "echo RAN"}}});
+        handle_frame(run, &app_tx, &out_tx, None, "stopped-early", false);
+        crate::jobs::kill_thread("stopped-early");
+        let said = tokio::time::timeout(Duration::from_secs(10), out_rx.recv()).await.unwrap().unwrap();
+        assert!(said.contains("Stopped by the user") && !said.contains("RAN"), "{said}");
+    }
+
+    /// The run may send more until the server has cancelled it.
+    #[tokio::test]
+    async fn a_stopped_chat_runs_nothing_until_it_goes_on() {
+        let (app_tx, _app_rx) = mpsc::unbounded_channel();
+        let (out_tx, mut out_rx) = mpsc::unbounded_channel();
+        let mut said = Vec::new();
+        crate::jobs::kill_thread("stopped-late");
+        for goes_on in [false, true] {
+            if goes_on {
+                crate::jobs::allow_thread("stopped-late");
+            }
+            let run = json!({"type": "tool", "data": {"status": "local_execute", "toolName": "execute_command",
+                "requestId": "", "input": {"command": "echo R''AN"}}});
+            handle_frame(run, &app_tx, &out_tx, None, "stopped-late", false);
+            said.push(tokio::time::timeout(Duration::from_secs(10), out_rx.recv()).await.unwrap().unwrap().contains("RAN"));
+        }
+        assert_eq!(said, [false, true]);
+    }
+
+    /// The chat a command came by was closed: its result goes by the other one.
+    #[test]
+    fn a_result_finds_another_way() {
+        let (closed, rx) = mpsc::unbounded_channel();
+        drop(rx);
+        let (other, mut other_rx) = mpsc::unbounded_channel();
+        let (elsewhere, mut elsewhere_rx) = mpsc::unbounded_channel();
+        SENDERS.lock().unwrap().extend([("way-b".to_string(), elsewhere), ("way-a".to_string(), closed.clone()), ("way-a".to_string(), other)]);
+        send_result(&closed, "way-a", "done".into());
+        assert_eq!(other_rx.try_recv().unwrap(), "done");
+        assert!(elsewhere_rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn an_open_question_is_found_in_saved_events() {
+        let e = |t: &str, id: &str| json!({"type": t, "payload": {"interruptId": id, "title": id}});
+        let title = |events: &[Value]| open_question(events).map(|q| match q {
+            AppEvent::Interrupt { title, fields, .. } => (title, fields.len()),
+            _ => unreachable!(),
+        });
+        assert_eq!(title(&[e("interrupt.requested", "a"), e("run.completed", "")]), Some(("a".into(), 1)));
+        assert_eq!(title(&[e("interrupt.requested", "a"), e("interrupt.responded", "a")]), None);
+        assert_eq!(title(&[e("interrupt.requested", "a"), e("interrupt.responded", "a"), e("interrupt.requested", "b")]).unwrap().0, "b");
+        assert_eq!(title(&[e("interrupt.requested", "a"), e("run.canceled", "")]), None);
+        assert_eq!(title(&[]), None);
     }
 }

@@ -5,6 +5,11 @@ edition = "2021"
 description = "Strobes Agents AI — a Ratatui terminal client for remote Strobes workspaces"
 license = "Proprietary"
 
+# Everything the terminal client and the desktop app (desktop/) share.
+[lib]
+name = "strobes_core"
+path = "src/lib.rs"
+
 [[bin]]
 name = "strobes"
 path = "src/main.rs"
@@ -24,7 +29,7 @@ url = "2"
 dirs = "5"
 uuid = { version = "1", features = ["v4"] }
 pulldown-cmark = { version = "0.12", default-features = false }
-zip = { version = "2", default-features = false, features = ["deflate"] }
+zip = { version = "9", default-features = false, features = ["deflate"] }
 chromiumoxide = { version = "0.7", default-features = false, features = ["tokio-runtime"] }
 base64 = "0.22"
 serde_yaml = "0.9"

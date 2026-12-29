@@ -13,7 +13,7 @@
 //! The registry is process-global so the UI can list and control jobs that
 //! were started from a WebSocket task.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
@@ -37,6 +37,10 @@ pub type Sink = Arc<dyn Fn(JobEvent) + Send + Sync>;
 #[derive(Clone)]
 pub struct RunCtx {
     pub call_id: String,
+    /// The chat it belongs to; empty for the user's own `!cmd`.
+    pub thread_id: String,
+    /// What [`may_run`] said when it was asked for.
+    pub turn: u64,
     pub label: String,
     pub sink: Sink,
 }
@@ -45,6 +49,7 @@ pub struct RunCtx {
 pub struct JobInfo {
     pub id: u32,
     pub call_id: String,
+    pub thread_id: String,
     pub command: String,
     pub started: Instant,
     pub finished: Option<Instant>,
@@ -63,6 +68,7 @@ impl JobInfo {
 struct Ctl {
     detach: Option<oneshot::Sender<()>>,
     kill: Option<oneshot::Sender<()>>,
+    pid: Option<u32>,
 }
 
 #[derive(Default)]
@@ -117,6 +123,124 @@ pub fn kill_foreground() -> usize {
     ids.into_iter().filter(|id| kill(*id)).count()
 }
 
+/// Chats the user stopped: how often, and whether that still holds.
+static STOPS: Mutex<BTreeMap<String, (u64, bool)>> = Mutex::new(BTreeMap::new());
+
+/// How often a chat was stopped, or None while it is: nothing of it may start
+/// until the user goes on with it. A command still getting ready when the
+/// number changes has no job to kill yet, and must not start either.
+pub fn may_run(thread_id: &str) -> Option<u64> {
+    let (count, stopped) = STOPS.lock().unwrap_or_else(|e| e.into_inner()).get(thread_id).copied().unwrap_or_default();
+    // Both only grow, so their sum tells any change of either.
+    (!stopped && !is_quitting()).then(|| count + CLOSED.load(std::sync::atomic::Ordering::SeqCst))
+}
+
+/// The user goes on with a chat they had stopped.
+pub fn allow_thread(thread_id: &str) {
+    if let Some(s) = STOPS.lock().unwrap_or_else(|e| e.into_inner()).get_mut(thread_id) {
+        s.1 = false;
+    }
+}
+
+/// Stop everything one chat started here, backgrounded jobs included, and
+/// start nothing more for it until [`allow_thread`]: its run may still send
+/// commands until the server has cancelled it.
+pub fn kill_thread(thread_id: &str) -> usize {
+    {
+        let mut stops = STOPS.lock().unwrap_or_else(|e| e.into_inner());
+        let s = stops.entry(thread_id.to_string()).or_default();
+        *s = (s.0 + 1, true);
+    }
+    let ids: Vec<u32> = reg().lock().unwrap().jobs.iter().filter(|j| j.running() && j.thread_id == thread_id).map(|j| j.id).collect();
+    ids.into_iter().filter(|id| kill(*id)).count()
+}
+
+static QUITTING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn is_quitting() -> bool {
+    QUITTING.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+/// Quit: stop everything still running, let nothing more start, and make sure
+/// of it before returning. The usual second, harder signal comes from a thread
+/// that quitting ends.
+pub fn kill_all_and_wait() {
+    QUITTING.store(true, std::sync::atomic::Ordering::SeqCst);
+    // Looked up each time: one may have been starting just now.
+    let mut pids = std::collections::BTreeSet::new();
+    let look = |pids: &mut std::collections::BTreeSet<u32>| -> Vec<u32> {
+        let r = reg().lock().unwrap();
+        let now: Vec<u32> = r.jobs.iter().filter(|j| j.running()).filter_map(|j| r.ctl.get(&j.id)?.pid).collect();
+        now.into_iter().filter(|p| pids.insert(*p)).collect()
+    };
+    for round in 0..20 {
+        for pid in look(&mut pids) {
+            end_group(pid, false);
+        }
+        // A moment for what was let through before the flag was up.
+        if round > 1 && !pids.iter().any(|p| is_alive(*p)) {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    look(&mut pids);
+    pids.iter().filter(|p| is_alive(**p)).for_each(|p| end_group(*p, true));
+}
+
+/// Counts closed chats: what was let through for one doesn't start after it.
+static CLOSED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+static KEEP_OTHERS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The next chat is opened from a screen whose own tasks run commands here.
+pub fn keep_others(keep: bool) {
+    KEEP_OTHERS.store(keep, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// A chat was closed, and the process goes on: to another chat after `/login`,
+/// or back to the workflow it was opened from. What comes next may run again.
+pub fn end_chat() {
+    if KEEP_OTHERS.load(std::sync::atomic::Ordering::SeqCst) {
+        // The workflow it was opened from goes on, and its tasks' commands with
+        // it. Only what the user typed in this chat ends.
+        let own: Vec<u32> = reg().lock().unwrap().jobs.iter().filter(|j| j.running() && j.thread_id.is_empty()).map(|j| j.id).collect();
+        own.into_iter().for_each(|id| {
+            kill(id);
+        });
+        return;
+    }
+    CLOSED.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    kill_all_and_wait();
+    QUITTING.store(false, std::sync::atomic::Ordering::SeqCst);
+}
+
+#[cfg(unix)]
+fn is_alive(pid: u32) -> bool {
+    unsafe { libc::kill(-(pid as i32), 0) == 0 }
+}
+
+#[cfg(unix)]
+fn end_group(pid: u32, hard: bool) {
+    unsafe {
+        libc::kill(-(pid as i32), if hard { libc::SIGKILL } else { libc::SIGTERM });
+    }
+}
+
+/// Ended at once, with all it started: there is nothing to wait for.
+#[cfg(not(unix))]
+fn is_alive(_pid: u32) -> bool {
+    false
+}
+
+#[cfg(not(unix))]
+fn end_group(pid: u32, _hard: bool) {
+    let _ = std::process::Command::new("taskkill")
+        .args(["/PID", &pid.to_string(), "/T", "/F"])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status();
+}
+
 /// Quit: stop everything still running.
 pub fn kill_all() -> usize {
     let ids: Vec<u32> = reg().lock().unwrap().jobs.iter().filter(|j| j.running()).map(|j| j.id).collect();
@@ -154,7 +278,9 @@ fn kill_group(pid: Option<u32>) {
         });
     }
     #[cfg(not(unix))]
-    let _ = pid;
+    if let Some(pid) = pid {
+        std::thread::spawn(move || end_group(pid, true));
+    }
 }
 
 /// Result of a streamed run.
@@ -186,6 +312,7 @@ pub async fn run_streaming(mut cmd: Command, ctx: Option<RunCtx>, sandbox: &Path
         r.jobs.push(JobInfo {
             id,
             call_id: call_id.clone(),
+            thread_id: ctx.as_ref().map(|c| c.thread_id.clone()).unwrap_or_default(),
             command: label.clone(),
             started: Instant::now(),
             finished: None,
@@ -194,7 +321,7 @@ pub async fn run_streaming(mut cmd: Command, ctx: Option<RunCtx>, sandbox: &Path
             stopped: false,
             log: None,
         });
-        r.ctl.insert(id, Ctl { detach: Some(detach_tx), kill: Some(kill_tx) });
+        r.ctl.insert(id, Ctl { detach: Some(detach_tx), kill: Some(kill_tx), pid });
         // Keep the registry from growing without bound in long sessions.
         if r.jobs.len() > 200 {
             let drop_ids: Vec<u32> = r.jobs.iter().filter(|j| !j.running()).take(50).map(|j| j.id).collect();
@@ -205,6 +332,11 @@ pub async fn run_streaming(mut cmd: Command, ctx: Option<RunCtx>, sandbox: &Path
         }
         id
     };
+
+    // Stopped in the moment before there was a job to stop.
+    if is_quitting() || ctx.as_ref().is_some_and(|c| !c.thread_id.is_empty() && may_run(&c.thread_id) != Some(c.turn)) {
+        kill(id);
+    }
 
     // Both streams feed one channel so lines keep their arrival order.
     let (line_tx, mut line_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
@@ -347,6 +479,8 @@ mod tests {
     fn ctx(lines: Arc<Mutex<Vec<String>>>) -> RunCtx {
         RunCtx {
             call_id: "c1".into(),
+            thread_id: "t".into(),
+            turn: 0,
             label: "test".into(),
             sink: Arc::new(move |e| {
                 if let JobEvent::Line { line, .. } = e {
@@ -370,7 +504,7 @@ mod tests {
     async fn kill_stops_the_whole_group() {
         let dir = std::env::temp_dir();
         let h = tokio::spawn(async move {
-            let c = RunCtx { call_id: "k".into(), label: "killtest".into(), sink: Arc::new(|_| {}) };
+            let c = RunCtx { call_id: "k".into(), thread_id: "t".into(), turn: 0, label: "killtest".into(), sink: Arc::new(|_| {}) };
             run_streaming(sh("echo started; sleep 30 & sleep 30; echo never"), Some(c), &dir).await
         });
         tokio::time::sleep(std::time::Duration::from_millis(300)).await;
@@ -387,7 +521,7 @@ mod tests {
         let _ = std::fs::create_dir_all(&dir);
         let d2 = dir.clone();
         let h = tokio::spawn(async move {
-            let c = RunCtx { call_id: "bg".into(), label: "bgtest".into(), sink: Arc::new(|_| {}) };
+            let c = RunCtx { call_id: "bg".into(), thread_id: "t".into(), turn: 0, label: "bgtest".into(), sink: Arc::new(|_| {}) };
             run_streaming(sh("echo first; sleep 1; echo second"), Some(c), &d2).await
         });
         tokio::time::sleep(std::time::Duration::from_millis(300)).await;
@@ -404,5 +538,15 @@ mod tests {
         let job = list().into_iter().find(|j| j.id == id).unwrap();
         assert!(!job.running() && job.background);
         assert!(tail(id, 10).iter().any(|l| l == "second"));
+    }
+
+    /// Stopped between being let through and having a job: it doesn't go on.
+    #[tokio::test]
+    async fn a_stop_before_the_job_was_there_counts() {
+        let turn = may_run("just-late").unwrap();
+        kill_thread("just-late");
+        let c = RunCtx { call_id: "l".into(), thread_id: "just-late".into(), turn, label: "late".into(), sink: Arc::new(|_| {}) };
+        let out = tokio::time::timeout(std::time::Duration::from_secs(5), run_streaming(sh("sleep 30; echo RAN"), Some(c), &std::env::temp_dir())).await.unwrap();
+        assert!(out.output.contains("stopped by the user") && !out.output.contains("RAN"), "{}", out.output);
     }
 }

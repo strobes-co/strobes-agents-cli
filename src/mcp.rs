@@ -164,6 +164,101 @@ pub fn config_files() -> Vec<(PathBuf, bool)> {
     ]
 }
 
+/// The user's own servers: the file this app and the CLI may edit.
+pub fn user_file() -> PathBuf {
+    crate::config::config_dir().join("mcp.json")
+}
+
+/// Change the user's `mcpServers`, keeping whatever else the file holds.
+fn edit_user_file(change: impl FnOnce(&mut serde_json::Map<String, Value>) -> Result<()>) -> Result<()> {
+    edit_file(&user_file(), change)
+}
+
+fn edit_file(file: &std::path::Path, change: impl FnOnce(&mut serde_json::Map<String, Value>) -> Result<()>) -> Result<()> {
+    let mut doc: Value = match std::fs::read_to_string(file) {
+        Ok(text) if !text.trim().is_empty() => serde_json::from_str(&text)
+            .with_context(|| format!("{} is not valid JSON. Fix it first, so nothing in it is lost", file.display()))?,
+        _ => json!({}),
+    };
+    let root = doc.as_object_mut().ok_or_else(|| anyhow!("{} should hold a JSON object", file.display()))?;
+    let servers = root
+        .entry("mcpServers")
+        .or_insert_with(|| json!({}))
+        .as_object_mut()
+        .ok_or_else(|| anyhow!("mcpServers in {} should be an object", file.display()))?;
+    change(servers)?;
+    if let Some(dir) = file.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    // Written aside and moved in, and private from the start: it can hold tokens.
+    let tmp = file.with_extension(format!("tmp-{}", uuid::Uuid::new_v4().simple()));
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    use std::io::Write;
+    let text = serde_json::to_string_pretty(&doc)?;
+    let written = options.open(&tmp).and_then(|mut f| f.write_all(text.as_bytes())).and_then(|_| std::fs::rename(&tmp, file));
+    if written.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    Ok(written?)
+}
+
+/// Is this a server entry we can run? Says what is wrong when not.
+pub fn check_entry(name: &str, entry: &Value) -> Result<()> {
+    if name.trim().is_empty() || name.len() > 40 || safe(name) != name {
+        return Err(anyhow!("\"{name}\" can't be used as a name: use letters, digits, - and _, up to 40"));
+    }
+    if entry.get("type").and_then(|t| t.as_str()) == Some("sse") {
+        return Err(anyhow!("{name} uses the old SSE transport, which isn't supported. Ask for its streamable HTTP address"));
+    }
+    if let Some(url) = entry.get("url").and_then(|u| u.as_str()) {
+        let ok = url.contains("${") || url::Url::parse(url).is_ok_and(|u| matches!(u.scheme(), "http" | "https"));
+        return if ok { Ok(()) } else { Err(anyhow!("{name} needs an http or https address")) };
+    }
+    match entry.get("command").and_then(|c| c.as_str()).map(str::trim) {
+        Some(c) if !c.is_empty() => Ok(()),
+        _ => Err(anyhow!("{name} needs a command or an address")),
+    }
+}
+
+/// Add servers to the user's file. Refuses all of them if one is wrong or taken.
+pub fn add_servers(new: &serde_json::Map<String, Value>) -> Result<()> {
+    if new.is_empty() {
+        return Err(anyhow!("there is no server in this"));
+    }
+    edit_user_file(|servers| {
+        for (name, entry) in new {
+            check_entry(name, entry)?;
+            if servers.contains_key(name) {
+                return Err(anyhow!("there already is a server named {name}"));
+            }
+        }
+        servers.extend(new.clone());
+        Ok(())
+    })
+}
+
+pub fn remove_server(name: &str) -> Result<()> {
+    edit_user_file(|servers| servers.remove(name).map(|_| ()).ok_or_else(|| anyhow!("there is no server named {name}")))
+}
+
+pub fn set_enabled(name: &str, enabled: bool) -> Result<()> {
+    edit_user_file(|servers| {
+        let entry = servers.get_mut(name).and_then(|e| e.as_object_mut()).ok_or_else(|| anyhow!("there is no server named {name}"))?;
+        if enabled {
+            entry.remove("disabled");
+        } else {
+            entry.insert("disabled".into(), json!(true));
+        }
+        Ok(())
+    })
+}
+
 /// Every configured server; a later file overrides an earlier one by name.
 pub fn configured() -> Vec<ServerConfig> {
     let mut by_name: Vec<ServerConfig> = Vec::new();
@@ -289,7 +384,8 @@ impl Conn {
         if let Some(s) = session.lock().unwrap().clone() {
             req = req.header("Mcp-Session-Id", s);
         }
-        let resp = req.send().await?;
+        // Without the address: it can carry a token, and errors are shown.
+        let resp = req.send().await.map_err(|e| e.without_url())?;
         if let Some(s) = resp.headers().get("mcp-session-id").and_then(|v| v.to_str().ok()) {
             *session.lock().unwrap() = Some(s.to_string());
         }
@@ -299,7 +395,7 @@ impl Conn {
             .get("content-type")
             .and_then(|v| v.to_str().ok())
             .is_some_and(|c| c.contains("text/event-stream"));
-        let body = resp.text().await?;
+        let body = resp.text().await.map_err(|e| e.without_url())?;
         if !status.is_success() {
             return Err(anyhow!("HTTP {}: {}", status.as_u16(), body.chars().take(200).collect::<String>()));
         }
@@ -431,10 +527,15 @@ async fn list_tools(server: &str, conn: &Conn) -> Result<Vec<ToolInfo>> {
 /// (Re)start every configured server in the background. Untrusted project
 /// servers are listed but not started.
 pub fn start_all() {
+    // Each round replaces the last: a slow server of an earlier one must not
+    // come back in under its name.
+    static ROUND: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let trusted = is_trusted();
     let configs = configured();
+    let round;
     {
         let mut reg = registry().write().unwrap();
+        round = ROUND.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
         reg.clear();
         for c in &configs {
             let status = if c.project && !trusted { Status::NeedsTrust } else { Status::Starting };
@@ -453,6 +554,9 @@ pub fn start_all() {
             }
             .await;
             let mut reg = registry().write().unwrap();
+            if ROUND.load(std::sync::atomic::Ordering::SeqCst) != round {
+                return;
+            }
             if let Some(s) = reg.iter_mut().find(|s| s.config.name == c.name) {
                 match result {
                     Ok((conn, tools)) => {
@@ -549,6 +653,12 @@ fn render_content(r: &Value) -> String {
     parts.join("\n")
 }
 
+/// (name, status, tools, from a project's file) of each running or failed server.
+pub fn snapshot() -> Vec<(String, Status, Vec<ToolInfo>, bool)> {
+    let reg = registry().read().unwrap();
+    reg.iter().map(|s| (s.config.name.clone(), s.status.clone(), s.tools.clone(), s.config.project)).collect()
+}
+
 /// Rows for `/mcp`: (name, status text, tool names, source).
 pub fn status() -> Vec<(String, String, Vec<String>, String)> {
     let reg = registry().read().unwrap();
@@ -593,6 +703,41 @@ mod tests {
         match &cfg[0].spec {
             Spec::Http { headers, .. } => assert_eq!(headers["Authorization"], "Bearer abc"),
             _ => panic!(),
+        }
+    }
+
+    #[test]
+    fn edits_keep_the_rest_and_never_lose_a_broken_file() {
+        let dir = std::env::temp_dir().join(format!("mcp-edit-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("mcp.json");
+        std::fs::write(&file, r#"{"other": 1, "mcpServers": {"a": {"command": "x"}}}"#).unwrap();
+        edit_file(&file, |s| {
+            s.insert("b".into(), json!({"command": "y"}));
+            Ok(())
+        })
+        .unwrap();
+        let v: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        assert_eq!((&v["other"], &v["mcpServers"]["a"]["command"], &v["mcpServers"]["b"]["command"]), (&json!(1), &json!("x"), &json!("y")));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
+        }
+        assert!(edit_file(&file, |_| Err(anyhow!("no"))).is_err());
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        std::fs::write(&file, "{broken").unwrap();
+        assert!(edit_file(&file, |_| Ok(())).is_err());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "{broken");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn entries_are_checked() {
+        assert!(check_entry("burp", &json!({"command": "burp-mcp"})).is_ok());
+        assert!(check_entry("n", &json!({"url": "http://127.0.0.1:1/mcp"})).is_ok());
+        for (name, bad) in [("a b", json!({"command": "x"})), ("a", json!({})), ("a", json!({"command": " "})), ("a", json!({"url": "file:///x"})), ("a", json!({"type": "sse", "url": "http://x"}))] {
+            assert!(check_entry(name, &bad).is_err(), "{name} {bad}");
         }
     }
 

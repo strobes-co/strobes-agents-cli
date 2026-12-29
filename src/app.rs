@@ -1030,6 +1030,8 @@ impl App {
                         format!("  ⎿ {name} exit {}", exit.unwrap()), Style::default().fg(Color::Red))));
                 }
             }
+            // Told again on connecting: the answer begun stays.
+            AppEvent::Interrupt { id, .. } if self.pending.as_ref().is_some_and(|p| p.id == id) => {}
             AppEvent::Interrupt { id, title, message, fields } => {
                 self.running = false;
                 self.status = "input needed ⏸".into();

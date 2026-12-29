@@ -553,7 +553,8 @@ fn fmt_time(s: &str) -> String {
 }
 
 fn trunc_str(s: &str, max: usize) -> String {
-    if s.len() <= max { s.to_string() } else { format!("{}…", &s[..max.saturating_sub(1)]) }
+    // By characters: a cut inside one would end the program.
+    if s.chars().count() <= max { s.to_string() } else { format!("{}…", s.chars().take(max.saturating_sub(1)).collect::<String>()) }
 }
 
 // ── Polling ───────────────────────────────────────────────────────────────────
@@ -589,6 +590,8 @@ pub async fn run(
     profile: Profile,
     tenant: String,
 ) -> Result<()> {
+    // Its tasks run commands here too, so the wish to be asked counts here as well.
+    pulse::set_asks(pulse::Asks::Saved);
     // Live task-output events from every per-thread pulse connection arrive here,
     // tagged with their thread id.
     let (stream_tx, mut stream_rx) = mpsc::unbounded_channel::<(String, pulse::AppEvent)>();
@@ -641,7 +644,12 @@ pub async fn run(
                     KeyCode::Down => app.move_cursor(false),
                     KeyCode::Enter => {
                         if let Some(tid) = app.selected_thread_id() {
+                            crate::jobs::keep_others(true);
                             let _ = crate::run_chat(terminal, &tenant, profile.clone(), tid, None, None, None, false).await;
+                            crate::jobs::keep_others(false);
+                            if crate::leaves_after_chat() {
+                                break;
+                            }
                             terminal.clear()?;
                         }
                     }
@@ -675,10 +683,26 @@ pub async fn run(
             }
             maybe_stream = stream_rx.recv() => {
                 if let Some((tid, ev)) = maybe_stream {
-                    if let pulse::AppEvent::Stream(item) = ev {
-                        if let Some(text) = format_stream_item(&item) {
-                            app.push_output(tid, &text);
+                    match ev {
+                        pulse::AppEvent::Stream(item) => {
+                            if let Some(text) = format_stream_item(&item) {
+                                app.push_output(tid, &text);
+                            }
                         }
+                        // It waits for the user, and says so nowhere else on this screen.
+                        pulse::AppEvent::ApprovalRequest { preview, .. } => {
+                            app.push_output(tid, &format!("needs your approval: {preview}"));
+                            app.feedback = Some(format!("a task needs your approval: {preview} — approve it in the desktop app or the web app"));
+                        }
+                        pulse::AppEvent::Interrupt { title, .. } => {
+                            app.push_output(tid, &format!("asks: {title}"));
+                            app.feedback = Some(format!("an agent has a question: {title} — open its task with Enter to answer"));
+                        }
+                        pulse::AppEvent::Error(e) => {
+                            app.push_output(tid, &format!("error: {e}"));
+                            app.error = Some(e);
+                        }
+                        _ => {}
                     }
                 }
             }
@@ -708,6 +732,20 @@ pub async fn run(
     if still_running {
         let _ = client.pause_workflow_on_exit(&workspace_id).await;
     }
+    // Its commands have nobody left to report to, and must not outlive this.
+    crate::jobs::end_chat();
 
     Ok(())
+}
+
+#[cfg(test)]
+mod title_tests {
+    #[test]
+    fn long_titles_in_any_language_are_cut() {
+        for n in 1..12 {
+            assert!(super::trunc_str("Prüfung — 日本語 é", n).chars().count() <= n.max(1));
+        }
+        assert_eq!(super::trunc_str("short", 5), "short");
+        assert_eq!(super::trunc_str("é—日x", 3), "é—…");
+    }
 }
