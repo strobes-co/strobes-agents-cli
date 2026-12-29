@@ -220,14 +220,16 @@ fn crosses_link(root: &Path, rel: &Path) -> bool {
 #[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
 struct Stamp {
     size: u64,
-    /// Milliseconds since 1970.
+    /// Nanoseconds since 1970: an edit right after a fetch can fall in the same
+    /// millisecond. Named so that records in milliseconds aren't read as these.
+    #[serde(rename = "ns")]
     changed: u64,
 }
 
 impl Stamp {
     fn of(md: &std::fs::Metadata) -> Self {
         let changed = md.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok());
-        Stamp { size: md.len(), changed: changed.map_or(0, |d| d.as_millis() as u64) }
+        Stamp { size: md.len(), changed: changed.map_or(0, |d| d.as_nanos() as u64) }
     }
     fn at(path: &Path) -> Option<Self> {
         std::fs::symlink_metadata(path).ok().filter(|m| m.is_file()).map(|m| Self::of(&m))
@@ -449,10 +451,10 @@ fn record(sandbox: &Path) -> Arc<Record> {
     let path = sandbox.join(RECORD);
     let record = held(&ALL).entry(path.clone())
         .or_insert_with(|| {
-            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos() as u64);
             // Linux dates files by a clock that lags a few ms: what is written
             // right after this must not look older than the record.
-            let now = now.saturating_sub(50);
+            let now = now.saturating_sub(50_000_000);
             Arc::new(Record {
                 path,
                 now: Mutex::new(Saved { since: now, files: HashMap::new() }),
@@ -784,7 +786,7 @@ fn is_due(sandbox: &Path, record: &Record, path: &str, remote: &Remote, asked: I
         (Some(here), None) if !record.is_from_before(here) => false,
         (Some(here), None) if here.size == remote.size => adopt(here),
         // The newer one stays.
-        (Some(here), None) => millis(&remote.modified).is_none_or(|t| t > here.changed),
+        (Some(here), None) => millis(&remote.modified).is_none_or(|t| t.saturating_mul(1_000_000) > here.changed),
     }
 }
 

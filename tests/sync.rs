@@ -194,6 +194,8 @@ async fn a_large_download_does_not_hold_up_a_small_one() {
 async fn an_edit_of_the_same_length_arrives() {
     let (s, ws, d) = Server { files: files(&[("a.md", "x=0")]), ..Default::default() }.start().await;
     b(&ws, &d, "ls").await;
+    // Linux dates files in steps of up to 10 ms; no command is that quick.
+    tokio::time::sleep(Duration::from_millis(if cfg!(target_os = "linux") { 30 } else { 0 })).await;
     std::fs::write(d.join("a.md"), "x=1").unwrap();
     assert_eq!(a(&ws, &d).await, "");
     assert_eq!(s.has("a.md"), "x=1");
