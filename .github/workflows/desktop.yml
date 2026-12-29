@@ -1,0 +1,131 @@
+name: Desktop app
+
+# The installers, as downloads of the run on a pull request (Checks → Desktop
+# app → Artifacts), and on the release when release.yml calls this.
+on:
+  pull_request:
+    branches: [main]
+    paths: ["desktop/**", "src/**", "Cargo.*", ".github/workflows/desktop.yml", ".github/workflows/release.yml"]
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build:
+    name: Build (${{ matrix.name }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macos-universal
+            os: macos-latest
+            target: universal-apple-darwin
+            rust: aarch64-apple-darwin,x86_64-apple-darwin
+            bundles: app,dmg
+          - name: windows-x86_64
+            os: windows-latest
+            target: x86_64-pc-windows-msvc
+            rust: x86_64-pc-windows-msvc
+            bundles: nsis,msi
+          # The oldest one there is: what it builds runs on newer systems, not the other way round.
+          - name: linux-x86_64
+            os: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+            rust: x86_64-unknown-linux-gnu
+            bundles: appimage,deb
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+        working-directory: desktop
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Linux build deps
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev librsvg2-dev libxdo-dev libssl-dev pkg-config patchelf file xdg-utils
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.rust }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop/src-tauri
+          key: ${{ matrix.target }}
+      - run: npm ci
+
+      # With an Apple Developer ID in the repository's secrets, the app is signed
+      # and notarized. Set only when there: an empty certificate is an error.
+      - name: Apple signing
+        if: runner.os == 'macOS'
+        env:
+          CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          ID: ${{ secrets.APPLE_ID }}
+          PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          if [ -z "$CERTIFICATE" ]; then
+            echo "::notice::No Apple certificate in the secrets: people have to allow the app once in System Settings."
+            exit 0
+          fi
+          {
+            echo "APPLE_CERTIFICATE=$(printf %s "$CERTIFICATE" | tr -d '\r\n')"
+            echo "APPLE_CERTIFICATE_PASSWORD=$CERTIFICATE_PASSWORD"
+            echo "APPLE_SIGNING_IDENTITY=$SIGNING_IDENTITY"
+            echo "APPLE_ID=$ID"
+            echo "APPLE_PASSWORD=$PASSWORD"
+            echo "APPLE_TEAM_ID=$TEAM_ID"
+          } >> "$GITHUB_ENV"
+
+      - name: Build
+        env:
+          # AppImage tools are AppImages themselves, and runners have no FUSE.
+          APPIMAGE_EXTRACT_AND_RUN: 1
+        run: npm run tauri build -- --target ${{ matrix.target }} --bundles ${{ matrix.bundles }}
+
+      # Names without the version, so a link to the latest release keeps working.
+      - name: Collect
+        run: |
+          mkdir -p ../out
+          bundle=src-tauri/target/${{ matrix.target }}/release/bundle
+          take() { local found=("$bundle"/$1); [ -f "${found[0]}" ] || { echo "::error::no $1"; exit 1; }; cp "${found[0]}" "../out/$2"; }
+          case "${{ matrix.name }}" in
+            macos-*) take 'dmg/*.dmg' strobes-desktop-macos-universal.dmg ;;
+            windows-*)
+              take 'nsis/*-setup.exe' strobes-desktop-windows-x86_64-setup.exe
+              take 'msi/*.msi' strobes-desktop-windows-x86_64.msi ;;
+            linux-*)
+              take 'appimage/*.AppImage' strobes-desktop-linux-x86_64.AppImage
+              take 'deb/*.deb' strobes-desktop-linux-x86_64.deb ;;
+          esac
+          cd ../out
+          for f in *; do
+            if command -v sha256sum >/dev/null; then sha256sum "$f" > "$f.sha256"; else shasum -a 256 "$f" > "$f.sha256"; fi
+          done
+          ls -l
+
+      - name: Check the Mac app
+        if: runner.os == 'macOS'
+        run: |
+          app=src-tauri/target/${{ matrix.target }}/release/bundle/macos/Strobes.app
+          codesign --verify --deep --strict "$app"
+          lipo "$app/Contents/MacOS/strobes-desktop" -verify_arch arm64 x86_64
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: strobes-desktop-${{ matrix.name }}
+          path: out/*
+          if-no-files-found: error

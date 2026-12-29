@@ -2,10 +2,10 @@
   <img src="assets/banner.png" alt="Strobes Agents AI" width="800"/>
 </p>
 
-A local, terminal-native client for **Strobes Agents AI**. It connects to a
-remote Strobes organization over MasterKey auth, streams agent runs live in a
-clean terminal UI, runs the sandbox (shell) and browser on your local machine —
-and ships a self-contained **CI scanning suite** (SAST · SCA · Container · IaC ·
+A local client for **Strobes Agents AI**, in your terminal or as a
+[**desktop app**](#desktop-app). It connects to a remote Strobes organization,
+streams agent runs live, runs the sandbox (shell) and browser on your local
+machine — and ships a self-contained **CI scanning suite** (SAST · SCA · Container · IaC ·
 DAST) that works without any extra services.
 
 <p align="center">
@@ -42,11 +42,6 @@ The pack is shared with the Strobes bridge — if you already run
 `strobes-shell-agent` on this machine, the CLI uses the pack that is already
 there rather than downloading a second copy. Without a pack everything still
 works; the agent just falls back to whatever tools the host has.
-
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/strobes-co/strobes-agents-cli/main/install.sh | bash
-```
 
 <details>
 <summary>or, without the install script (pure curl):</summary>
@@ -85,6 +80,8 @@ Write-Host "installed to $dst\strobes.exe — open a new terminal, then run: str
 | Linux (x86-64) | `strobes-x86_64-unknown-linux-gnu.tar.gz` |
 | Windows (x86-64) | `strobes-x86_64-pc-windows-msvc.tar.gz` |
 
+The desktop app's installers are [listed below](#desktop-app).
+
 Each ships with a `.sha256` checksum. Verify with
 `shasum -a 256 -c <file>.sha256` (macOS) or `sha256sum -c <file>.sha256` (Linux).
 
@@ -97,6 +94,44 @@ cp target/release/strobes /usr/local/bin/
 
 Requirements: **Rust** (`rustup`). Chrome/Chromium is optional — only needed
 for the `browser_*` tools in chat and DAST scanning.
+
+## Desktop app
+
+The same agents in a window: workspaces, live tasks, approvals and findings, with
+the commands and the browser running on your machine. It shares the terminal's
+sign-in, and either can go on with what the other started.
+
+| Platform | Download |
+|----------|----------|
+| macOS 13 or later (Apple Silicon and Intel) | [`strobes-desktop-macos-universal.dmg`](../../releases/latest/download/strobes-desktop-macos-universal.dmg) |
+| Windows (x86-64) | [`strobes-desktop-windows-x86_64-setup.exe`](../../releases/latest/download/strobes-desktop-windows-x86_64-setup.exe) · [`.msi`](../../releases/latest/download/strobes-desktop-windows-x86_64.msi) |
+| Linux (x86-64) | [`strobes-desktop-linux-x86_64.AppImage`](../../releases/latest/download/strobes-desktop-linux-x86_64.AppImage) · [`.deb`](../../releases/latest/download/strobes-desktop-linux-x86_64.deb) |
+
+Releases have these from the first one after 0.16.0. They aren't signed with an
+Apple or Microsoft certificate yet, so the first start has to be allowed: on a Mac
+in **System Settings → Privacy & Security → Open Anyway**, on Windows with **More
+info → Run anyway**.
+
+- **Watch it work** — thinking, answers, tool calls and command output as they come.
+- **The agents' browser, in the app** — their local Chrome shows in a side panel.
+  Click and type in it, or open one yourself to sign in somewhere first.
+- **Approve, reject or put aside** what agents ask for. "Ask before actions" is the
+  same setting as `/permissions` in the terminal.
+- **Open in…** — go on with a task in Claude Code, Codex, Gemini CLI, Cursor CLI,
+  OpenCode or this terminal client, whichever you have.
+- **Fix with…** — hand a finding to one of them, in the folder with your code.
+- **MCP servers** — add and remove those the agent may use.
+
+Opening a task only watches it. This computer runs a task's commands once you start
+it, send it a message, or choose "Run here".
+
+Build it yourself with Rust and Node 22 or later:
+
+```bash
+cd desktop && npm install && npm run tauri build
+```
+
+More on how it works is in [`desktop/README.md`](desktop/README.md).
 
 ## Sign in
 
@@ -392,7 +427,7 @@ on your machine. Type `/` for commands and `?` for shortcuts.
 | `/login` · `/logout` | Sign in through the browser (switch org/workspace) · sign out |
 | `/jobs` | Local commands: running/background status, log tail, `x` to stop |
 | `/browser` | The agent's local browser — `open <url>` to sign in, `show`/`hide`, `attach 9222`, `close` |
-| `/permissions` | Toggle: confirm approval-gated actions yourself, or approve automatically |
+| `/permissions` | Toggle: confirm approval-gated actions yourself, or approve automatically. Saved, and followed by open chats and the desktop app |
 | `/api [METHOD] <path> [json]` | Call the Strobes API from the chat |
 | `/agent [id]` | Start a chat with a specialist (vuln triage, threat intel, AWS pentest, …) |
 | `/attach <file>…` | Attach images, HAR files, Burp exports or logs to your next message |
@@ -447,7 +482,8 @@ Like Claude Code's `CLAUDE.md`, skills, `.mcp.json` and hooks:
   the repo); your own `mcp.json` is trusted.
 - **Hooks** — `hooks.json` in the config dir or `.strobes/hooks.json`
   (trusted projects), in Claude Code's format. A `PreToolUse` hook that exits 2
-  blocks the call and its stderr tells the agent why — e.g. a scope guard:
+  blocks the call and its stderr tells the agent why. So does one that can't be
+  run or takes too long: a guard that isn't there lets nothing through. E.g.:
 
   ```json
   {"hooks": {"PreToolUse": [{"matcher": "Shell|Run code",
@@ -471,6 +507,18 @@ claude mcp add strobes -- strobes mcp serve
   `/browser open https://target.example` opens it (visible) so you can sign in —
   the agent continues in that session. `show`/`hide` switch visible/headless,
   `attach 9222` drives your own Chrome, `close` stops it.
+
+### Workspace files
+
+Agents find the workspace at `~/.strobes/workspace` on your machine too. It is kept
+in `workspaces/<id>` in the config dir:
+
+- A workspace of up to 1,500 files and 200 MB is copied whole. Of a larger one, the
+  files and folders a command names are fetched before it runs, and the agent is told
+  that the rest isn't there. `~/.strobes/workspace-files.txt` lists every path.
+- What a command changes is sent back when it ends. If the workspace got another
+  version meanwhile, nothing is overwritten: yours stays here and the agent is told.
+- Dotfiles and links are never sent, and deleting a file here doesn't delete it there.
 
 ### Many targets at once
 
@@ -588,8 +636,11 @@ it — there are no local YAML files to keep in sync.
 
 ```
 src/
+  lib.rs            the parts the desktop app shares (crate `strobes_core`)
   main.rs           clap commands + async entry point (ci scanning suite lives here)
   config.rs         profiles, secret storage, URL/path helpers
+  auth.rs           browser sign-in
+  wsync.rs          keeps the workspace's files in step with this machine
   api.rs            reqwest MasterKey REST client
   pulse.rs          pulse WebSocket client (flat StreamEvents, CLI_LOCAL tool dispatch)
   local.rs          local shell/code execution sandbox
@@ -600,6 +651,9 @@ src/
   remote_wf_tui.rs  Live cloud-workflow TUI: phase/task tree + per-task pulse
                     streaming (● live) + pause/resume/restart/detach controls
 
+desktop/            the desktop app: Tauri (src-tauri/) and React (src/)
+tests/              the file sync, against a stand-in server
+
 assets/
   banner.png        README header banner (hex logo + feature badges)
   ws-arch.png       WebSocket architecture diagram
@@ -609,11 +663,16 @@ assets/
 ## Development
 
 ```bash
-cargo test                      # unit tests
+cargo test                      # unit tests, and the file sync
+(cd desktop && npm test && cd src-tauri && cargo test)   # the desktop app
 cargo run -- chat
 cargo run -- ci sca .           # SCA scan of this repo
 cargo run -- workflow templates       # list cloud workflow templates
 ```
+
+Pushing a `v*` tag releases the terminal client and the desktop app for every
+platform. A pull request that touches the app builds its installers too: they are
+under **Artifacts** of its "Desktop app" run.
 
 ## License
 

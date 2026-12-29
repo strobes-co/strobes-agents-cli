@@ -62,9 +62,16 @@ jobs:
             strobes-${{ matrix.target }}.tar.gz
             strobes-${{ matrix.target }}.tar.gz.sha256
 
+  desktop:
+    name: Desktop
+    uses: ./.github/workflows/desktop.yml
+    permissions:
+      contents: read
+    secrets: inherit
+
   release:
     name: Publish release
-    needs: build
+    needs: [build, desktop]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
@@ -75,5 +82,11 @@ jobs:
         with:
           files: |
             dist/*.tar.gz
+            dist/*.dmg
+            dist/*.exe
+            dist/*.msi
+            dist/*.AppImage
+            dist/*.deb
             dist/*.sha256
+          fail_on_unmatched_files: true
           generate_release_notes: true
