@@ -633,14 +633,16 @@ impl Backend {
         Ok(all)
     }
 
-    /// A finding's evidence as its author wrote it. The list of findings leaves it out.
-    pub async fn finding_evidence(&self, finding_id: i64) -> Res<String> {
-        const QUERY: &str = "query($o: UUID!, $q: String) { allBugs(organizationId: $o, searchQuery: $q, pageSize: 1) { objects { id evidence } } }";
+    /// How a finding is reproduced and what proves it, as its author wrote them. The
+    /// list of findings leaves them out.
+    pub async fn finding_evidence(&self, finding_id: i64) -> Res<Value> {
+        const QUERY: &str = "query($o: UUID!, $q: String) { allBugs(organizationId: $o, searchQuery: $q, pageSize: 1) { objects { id evidence stepsToReproduce } } }";
         let org = self.profile().org_id;
         let got = self.graphql(QUERY, json!({"o": org, "q": format!("id = {finding_id}")})).await?;
-        let mut evidence = got["allBugs"]["objects"][0]["evidence"].clone();
-        trim(&mut evidence);
-        Ok(evidence.as_str().unwrap_or("").to_string())
+        let finding = &got["allBugs"]["objects"][0];
+        let mut proof = json!({"steps": finding["stepsToReproduce"].as_str().unwrap_or(""), "evidence": finding["evidence"].as_str().unwrap_or("")});
+        trim(&mut proof);
+        Ok(proof)
     }
 
     pub async fn evidence(&self, workspace_id: &str, refs: &[String]) -> Res<Value> {
@@ -797,7 +799,12 @@ impl Backend {
         let repo = session::repo(&uuid(workspace_id)?).ok_or("Choose the folder with the code first.")?;
         let all = self.list("findings", Some(workspace_id)).await?;
         let finding = all.as_array().into_iter().flatten().find(|f| f["id"] == finding_id).ok_or("This finding is gone.")?;
-        handoff::open_finding(app, &repo, finding)
+        let mut finding = finding.clone();
+        // Helpful, not needed.
+        if let Ok(proof) = self.finding_evidence(finding_id).await {
+            finding["steps"] = proof["steps"].clone();
+        }
+        handoff::open_finding(app, &repo, &finding)
     }
 
     // ---- Commands on this machine ----

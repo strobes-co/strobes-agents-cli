@@ -218,6 +218,18 @@ pub fn models() -> Vec<(i64, String)> {
     live
 }
 
+/// Those on this computer, listed right after the default. Replaces the ones there.
+pub fn add_models(own: Vec<(i64, String)>) {
+    if let Ok(mut all) = LIVE_MODELS.write() {
+        if all.is_empty() {
+            *all = BUILTIN_MODELS.iter().map(|&(id, n)| (id, n.to_string())).collect();
+        }
+        all.retain(|(_, n)| crate::local_models::is_offered(n).is_none());
+        let at = all.len().min(1);
+        all.splice(at..at, own);
+    }
+}
+
 /// `/model <query>`: an exact id, else the matching model with the highest
 /// version number (ties → the plainer, shorter name). "sonnet" → Sonnet 5.5,
 /// "opus" → Opus 5.5, "sai" → SAI.
@@ -225,6 +237,11 @@ pub fn find_model(query: &str) -> Option<(i64, String)> {
     let q = query.trim().to_lowercase();
     let all = models();
     if let Some(hit) = all.iter().find(|(id, _)| id.to_string() == q) {
+        return Some(hit.clone());
+    }
+    // Its whole name, of a model on this computer without where it is.
+    let plain = |n: &str| crate::local_models::is_offered(n).unwrap_or(n).to_lowercase();
+    if let Some(hit) = all.iter().find(|(_, n)| plain(n) == q || format!("{}:latest", plain(n)) == q) {
         return Some(hit.clone());
     }
     let version = |name: &str| -> f64 {

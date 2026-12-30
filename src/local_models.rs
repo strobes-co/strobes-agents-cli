@@ -358,6 +358,63 @@ impl Serving {
     }
 }
 
+// ---- For the terminal client, which has one account at a time ----
+
+static CLIENT: Mutex<Option<(Profile, Arc<Serving>)>> = Mutex::new(None);
+
+/// Answers for the models here until the program ends, or signs in elsewhere.
+pub fn serve(profile: &Profile) -> Arc<Serving> {
+    let mut client = CLIENT.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((of, s)) = client.as_ref() {
+        if of.same_account(profile) && of.master_key == profile.master_key {
+            return s.clone();
+        }
+    }
+    let s = Arc::new(Serving::start(profile.clone()));
+    *client = Some((profile.clone(), s.clone()));
+    s
+}
+
+const HERE: &str = " · on this computer";
+
+/// Adds them to the models `/model` lists. One that wasn't picked yet has no id
+/// at the server: it gets a negative one until it is. Gives those that can't be
+/// listed, with why.
+pub async fn offer(api: &ApiClient) -> Vec<(String, String)> {
+    let (found, known) = tokio::join!(find(), known(api));
+    let known = match known {
+        Ok(k) => k,
+        Err(e) => {
+            let why = if e.to_string().contains("404") { "this Strobes server can't use models on your computer yet".to_string() } else { format!("{e:#}") };
+            return found.into_iter().map(|m| (m.name, why.clone())).collect();
+        }
+    };
+    let mut next = 0;
+    let models = found.iter().filter(|m| m.problem.is_none()).map(|m| {
+        let id = known.get(&m.name).map_or_else(|| { next -= 1; next }, |p| p.id);
+        (id, format!("{}{HERE}", m.name.trim_end_matches(":latest")))
+    });
+    crate::api::add_models(models.collect());
+    found.iter().filter_map(|m| Some((m.name.clone(), m.problem?.to_string()))).collect()
+}
+
+/// The local model a name of `/model` stands for, if it is one.
+pub fn is_offered(name: &str) -> Option<&str> {
+    name.strip_suffix(HERE)
+}
+
+/// Picks one by the name it is offered under, answers for it, and gives its id.
+pub async fn pick_offered(profile: &Profile, name: &str) -> Result<i64> {
+    let api = ApiClient::new(profile.clone())?;
+    let plain = is_offered(name).unwrap_or(name);
+    let all = find().await;
+    let real = all.iter().map(|m| m.name.as_str()).find(|n| n.trim_end_matches(":latest") == plain).unwrap_or(plain).to_string();
+    let picked = pick(&api, &real).await?;
+    serve(profile).add(&real, picked);
+    offer(&api).await;
+    Ok(picked.id)
+}
+
 async fn keep(profile: Profile, picked: Arc<RwLock<HashMap<String, Picked>>>, changed: Arc<Notify>) {
     // Those picked before. A server without them has none: then nothing is
     // opened until one is picked.

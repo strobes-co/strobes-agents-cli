@@ -14,7 +14,7 @@ mod picker;
 mod remote_wf_tui;
 
 // Shared with the desktop app; `crate::api` & co. keep working through these.
-use strobes_core::{api, auth, browser, cache, config, hooks, jobs, local, mcp, pack, project, pulse, wsync};
+use strobes_core::{api, auth, browser, cache, config, hooks, jobs, local, local_models, mcp, pack, project, pulse, wsync};
 
 use anyhow::{anyhow, Context, Result};
 use clap::{Args, Parser, Subcommand};
@@ -1081,10 +1081,61 @@ async fn main() -> Result<()> {
     result
 }
 
+/// Where an option's value is in the arguments: which one, and from which byte of it
+/// (`-m x`, `-mx`, `--model x`, `--model=x`).
+fn option_at(args: &[String], short: &str, long: &[&str]) -> Option<(usize, usize)> {
+    // What follows `--` is a prompt.
+    let end = args.iter().position(|a| a == "--").unwrap_or(args.len());
+    args[..end].iter().enumerate().skip(1).find_map(|(i, a)| {
+        if (!short.is_empty() && a == short) || long.contains(&a.as_str()) {
+            return (i + 1 < end).then_some((i + 1, 0));
+        }
+        if let Some(l) = long.iter().find(|l| a.starts_with(&format!("{l}="))) {
+            return Some((i, l.len() + 1));
+        }
+        (!short.is_empty() && a.starts_with(short)).then(|| (i, short.len() + usize::from(a[short.len()..].starts_with('='))))
+    })
+}
+
+/// `-m <name>` as `-m <id>`, for every command. A model on this computer is made
+/// ready for it, and answered for while the command runs.
+async fn with_model(mut args: Vec<String>, cfg: &Config) -> Result<Vec<String>> {
+    let Some((at, from)) = option_at(&args, "-m", &["--model"]) else { return Ok(args) };
+    let asked = args[at][from..].to_string();
+    let number = asked.parse::<i64>().ok();
+    // `watch -m 5` is minutes; an organization's own models begin at 1000.
+    if number.is_some_and(|n| n < 1000) || asked.starts_with('-') {
+        return Ok(args);
+    }
+    let tenant = option_at(&args, "", &["--tenant", "--profile"]).map_or_else(|| cfg.current_profile.clone(), |(i, from)| args[i][from..].to_string());
+    let profile = cfg.profile_for(&tenant);
+    if !profile.is_complete() {
+        return Ok(args);
+    }
+    if number.is_none() {
+        let client = api::ApiClient::new(profile.clone())?;
+        let _ = client.load_models().await;
+        let not_offered = local_models::offer(&client).await;
+        let (id, name) = api::find_model(&asked).ok_or_else(|| match not_offered.iter().find(|(n, _)| n.to_lowercase().contains(&asked.to_lowercase())) {
+            Some((name, why)) => anyhow!("{name} is on this computer, but {why}"),
+            None => anyhow!("no model matches “{asked}” (`/model` in a chat lists them)"),
+        })?;
+        let id = if id < 0 {
+            eprintln!("getting {} ready…", local_models::is_offered(&name).unwrap_or(&name));
+            local_models::pick_offered(&profile, &name).await?
+        } else {
+            id
+        };
+        args[at].replace_range(from.., &id.to_string());
+    }
+    local_models::serve(&profile);
+    Ok(args)
+}
+
 async fn run() -> Result<()> {
     restore_default_sigpipe();
-    let cli = Cli::parse_from(subcommand_first(std::env::args().collect()));
     let mut cfg = Config::load();
+    let cli = Cli::parse_from(subcommand_first(with_model(std::env::args().collect(), &cfg).await?));
     // Select the tenant for this run without mutating the stored default.
     let tenant = cli.tenant.clone().unwrap_or_else(|| cfg.current_profile.clone());
     let profile = cfg.profile_for(&tenant);
@@ -8381,6 +8432,8 @@ enum Defer {
     SwitchThread(String),
     BindWorkspace(String),
     Models,
+    /// One on this computer, by the name it is offered under.
+    LocalModel(String),
     /// `!cmd` — run a shell command locally, outside the agent.
     Bash(String),
     /// /jobs overlay.
@@ -8403,6 +8456,8 @@ enum DeferResult {
     /// A `!cmd` finished: (call id, output, success).
     Bash(String, String, bool),
     Notice(String),
+    /// Another model for this chat: its id and name.
+    Model(i64, String),
     Error(String),
 }
 
@@ -8425,7 +8480,8 @@ fn parse_dragged_paths(input: &str) -> Option<Vec<std::path::PathBuf>> {
     let mut chars = trimmed.chars().peekable();
     while let Some(c) = chars.next() {
         match c {
-            '\\' if !sq => {
+            // On Windows it is what paths are made of, and never quotes.
+            '\\' if !sq && !cfg!(windows) => {
                 if let Some(n) = chars.next() {
                     cur.push(n);
                 }
@@ -8544,9 +8600,13 @@ pub async fn run_chat(
         tokio::spawn(async move {
             if let Ok(c) = api::ApiClient::new(p) {
                 let _ = c.load_models().await;
+                local_models::offer(&c).await;
             }
         });
     }
+
+    // The chat may be on a model of this computer already.
+    local_models::serve(&profile);
 
     let mut profile = profile;
     let client = api::ApiClient::new(profile.clone())?;
@@ -8748,6 +8808,10 @@ pub async fn run_chat(
                                         Some((app::OverlayKind::History, text)) => {
                                             app.close_overlay();
                                             app.set_input(&text);
+                                        }
+                                        Some((app::OverlayKind::Models, id)) if id.starts_with('-') => {
+                                            app.close_overlay();
+                                            defer = api::find_model(&id).map(|(_, name)| Defer::LocalModel(name));
                                         }
                                         Some((app::OverlayKind::Models, id)) => {
                                             let model_id = match id.parse::<i64>().ok() {
@@ -9012,6 +9076,7 @@ pub async fn run_chat(
                                     } else if let Some(q) = model_arg {
                                         app.input_clear();
                                         match api::find_model(&q) {
+                                            Some((id, name)) if id < 0 => defer = Some(Defer::LocalModel(name)),
                                             Some((id, name)) => {
                                                 let m = if id == 0 { None } else { Some(id) };
                                                 handle.set_model(m);
@@ -9161,6 +9226,11 @@ pub async fn run_chat(
                 match maybe_defer {
                     Some(DeferResult::OpenOverlay(kind, title, items)) => app.open_overlay(kind, title, items),
                     Some(DeferResult::Notice(s)) => app.notice(&s),
+                    Some(DeferResult::Model(id, name)) => {
+                        handle.set_model(Some(id));
+                        app.set_model(Some(id));
+                        app.notice(&format!("model → {name}"));
+                    }
                     Some(DeferResult::Bash(id, out, ok)) => app.bash_done(&id, out, ok),
                     Some(DeferResult::Then(d)) => defer = Some(d),
                     Some(DeferResult::Error(e)) => app.on_app_event(pulse::AppEvent::Error(e)),
@@ -9320,6 +9390,16 @@ pub async fn run_chat(
                     })
                     .collect();
                 app.open_overlay(app::OverlayKind::Models, "Select AI model  (^P toggle)".into(), items);
+            }
+            Some(Defer::LocalModel(name)) => {
+                let (dtx, p) = (defer_tx.clone(), profile.clone());
+                app.set_busy("getting the model ready…");
+                tokio::spawn(async move {
+                    let _ = dtx.send(match local_models::pick_offered(&p, &name).await {
+                        Ok(id) => DeferResult::Model(id, name),
+                        Err(e) => DeferResult::Error(format!("{e:#}")),
+                    });
+                });
             }
             Some(Defer::Jobs) => app.open_jobs(),
             Some(Defer::Cmd(name, args)) => {
@@ -10527,6 +10607,20 @@ mod tests {
         assert_eq!(fmt_bytes(1536), "1.5 KB");
         assert_eq!(fmt_bytes(1024 * 1024), "1.0 MB");
         assert_eq!(fmt_bytes(3 * 1024 * 1024 * 1024), "3.0 GB");
+    }
+
+    #[test]
+    fn the_model_is_found_however_it_is_given() {
+        let at = |line: &str| {
+            let args: Vec<String> = line.split(' ').map(String::from).collect();
+            option_at(&args, "-m", &["--model"]).map(|(i, from)| args[i][from..].to_string())
+        };
+        for line in ["strobes -m gemma4 hi", "strobes send hi -mgemma4", "strobes -m=gemma4", "strobes --model gemma4", "strobes --model=gemma4"] {
+            assert_eq!(at(line).as_deref(), Some("gemma4"), "{line}");
+        }
+        for line in ["strobes hi", "strobes -m", "strobes -- say -m x", "strobes --max-mb 5", "strobes --models"] {
+            assert_eq!(at(line), None, "{line}");
+        }
     }
 
     #[test]

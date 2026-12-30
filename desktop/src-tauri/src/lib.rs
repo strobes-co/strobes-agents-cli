@@ -227,7 +227,7 @@ async fn assets(app: App<'_>, workspace_id: String) -> Res<Vec<Value>> {
 }
 
 #[tauri::command]
-async fn finding_evidence(app: App<'_>, finding_id: i64) -> Res<String> {
+async fn finding_evidence(app: App<'_>, finding_id: i64) -> Res<Value> {
     app.finding_evidence(finding_id).await
 }
 

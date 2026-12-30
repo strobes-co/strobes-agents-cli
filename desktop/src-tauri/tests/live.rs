@@ -36,7 +36,7 @@ async fn everything_the_window_reads() {
         }
         proof.0 += app.assets(id).await.unwrap_or_else(|e| panic!("assets: {e}")).len();
         for finding in app.list("findings", Some(id)).await.unwrap().as_array().unwrap().iter().take(3) {
-            let text = app.finding_evidence(finding["id"].as_i64().unwrap()).await.unwrap_or_else(|e| panic!("evidence: {e}"));
+            let text = app.finding_evidence(finding["id"].as_i64().unwrap()).await.unwrap_or_else(|e| panic!("evidence: {e}"))["evidence"].as_str().unwrap_or("").to_string();
             let refs: Vec<String> = text.split(|c: char| !c.is_ascii_alphanumeric() && c != '-').filter(|w| w.starts_with("ev-")).map(String::from).collect();
             let found = app.evidence(id, &refs).await.unwrap_or_else(|e| panic!("records: {e}"));
             proof.1 += usize::from(!text.is_empty());

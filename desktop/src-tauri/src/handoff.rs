@@ -180,7 +180,7 @@ pub fn finding_report(f: &Value) -> String {
             md.push_str(&format!("- {label}: {}\n", s(key)));
         }
     }
-    for (label, key) in [("Description", "description"), ("Suggested fix", "mitigation")] {
+    for (label, key) in [("Description", "description"), ("Steps to reproduce", "steps"), ("Suggested fix", "mitigation")] {
         if !s(key).is_empty() {
             // Evidence often holds a live token; the fix doesn't need it. Names and
             // values otherwise stay: they may be the very thing to fix.

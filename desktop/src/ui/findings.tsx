@@ -3,7 +3,7 @@
 import { Search, Security } from '@carbon/icons-react';
 import { AnimatePresence, motion } from 'motion/react';
 import React, { useDeferredValue, useEffect, useMemo, useState } from 'react';
-import { api, type Finding } from '../api';
+import { api, type Finding, type Proof as ProofText } from '../api';
 import { refsIn } from '../model/evidence';
 import { EvidenceList } from './evidence';
 import { FixFindingIn } from './handoff';
@@ -28,18 +28,19 @@ interface FindingsProps {
 const withoutPictures = (text: string): string => text.replace(/\{\{(?:img|file)\d+\}\}/gi, '*(attachment, see it on the web)*');
 
 /** What was read, by finding: shown at once on return, and read again then. */
-const texts = new Map<number, string>();
+const proofs = new Map<number, ProofText>();
 
-/** What the finding rests on: its evidence as written, then each record it cites. */
+/** How to see it happen, then what the finding rests on: its evidence as written,
+ *  and each record it cites. */
 const Proof: React.FC<{ finding: Finding }> = ({ finding }) => {
-    const [text, setText] = useState(() => texts.get(finding.id));
+    const [proof, setProof] = useState(() => proofs.get(finding.id));
     const [hasFailed, setHasFailed] = useState(false);
     useEffect(() => {
         let isHere = true;
         api.findingEvidence(finding.id).then(
-            (t) => {
-                texts.set(finding.id, t);
-                if (isHere) setText(t);
+            (p) => {
+                proofs.set(finding.id, p);
+                if (isHere) setProof(p);
             },
             () => isHere && setHasFailed(true),
         );
@@ -47,17 +48,20 @@ const Proof: React.FC<{ finding: Finding }> = ({ finding }) => {
             isHere = false;
         };
     }, [finding.id]);
-    const refs = useMemo(() => refsIn(text, finding.description, finding.mitigation), [text, finding.description, finding.mitigation]);
-    const isLoading = text === undefined && !hasFailed;
+    const refs = useMemo(() => refsIn(proof?.evidence, finding.description, finding.mitigation, proof?.steps), [proof, finding.description, finding.mitigation]);
+    const isLoading = !proof && !hasFailed;
     return (
-        <section aria-label="Evidence">
-            <h3>Evidence</h3>
-            {isLoading && <Loading label="Loading the evidence" />}
-            {hasFailed && text === undefined && <p className="noted noted--error">The evidence couldn’t be loaded. Open the finding again to retry.</p>}
-            {text?.trim() && <Md text={withoutPictures(text)} />}
-            {text !== undefined && !text.trim() && refs.length === 0 && <p className="faint">None was recorded with this finding.</p>}
-            {refs.length > 0 && !isLoading && <><h4>{refs.length === 1 ? '1 record cited' : `${refs.length} records cited`}</h4><EvidenceList refs={refs} /></>}
-        </section>
+        <>
+            {proof?.steps.trim() && <section aria-label="Steps to reproduce"><h3>Steps to reproduce</h3><Md text={withoutPictures(proof.steps)} /></section>}
+            <section aria-label="Evidence">
+                <h3>Evidence</h3>
+                {isLoading && <Loading label="Loading the steps and evidence" />}
+                {hasFailed && !proof && <p className="noted noted--error">The steps and evidence couldn’t be loaded. Open the finding again to retry.</p>}
+                {proof?.evidence.trim() && <Md text={withoutPictures(proof.evidence)} />}
+                {proof && !proof.evidence.trim() && refs.length === 0 && <p className="faint">None was recorded with this finding.</p>}
+                {refs.length > 0 && !isLoading && <><h4>{refs.length === 1 ? '1 record cited' : `${refs.length} records cited`}</h4><EvidenceList refs={refs} /></>}
+            </section>
+        </>
     );
 };
 

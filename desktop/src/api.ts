@@ -85,6 +85,12 @@ export interface Finding {
     created: string | null;
 }
 
+/** How a finding is reproduced, and what proves it. */
+export interface Proof {
+    steps: string;
+    evidence: string;
+}
+
 /** A host, app or repository the workspace is about. */
 export interface Asset {
     id: number;
@@ -413,7 +419,7 @@ export const api = {
 
     assets: (workspaceId: string) => invoke<Asset[]>('assets', { workspaceId }),
     /** Its evidence as written, which the list leaves out. */
-    findingEvidence: (findingId: number) => invoke<string>('finding_evidence', { findingId }),
+    findingEvidence: (findingId: number) => invoke<Proof>('finding_evidence', { findingId }),
     /** What the ids name; those that name nothing are left out. */
     evidence: (workspaceId: string, refs: string[]) => invoke<{ evidence: Record<string, Evidence> }>('evidence', { workspaceId, refs }),
     files: (workspaceId: string, folder: string) => invoke<FileEntry[]>('files', { workspaceId, folder }),

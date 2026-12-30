@@ -555,7 +555,10 @@ or set `STROBES_AI_BROWSER_AUTOINSTALL=1` to download Chrome for Testing on firs
 shared Chrome process per workspace.
 
 **Models:** `/model` lists your org's models (custom ones included);
-`/model sonnet` or `-m 46` picks one by name or id.
+`/model sonnet`, `-m sonnet` or `-m 46` picks one by name or id. Models of Ollama and
+LM Studio on this computer are in the list too (`-m gemma4`): agents then run on them,
+for no credits, while the client or the desktop app is open here. They can only be
+added from those two, and only you can use yours.
 
 ### Credits & tokens
 
