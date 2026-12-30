@@ -1,4 +1,4 @@
-/** Starting a pentest: what kind fits a target, how thorough, and what to call its workspace. */
+/** Starting a workflow: which there are, which fits a target, and what to call its workspace. */
 
 import type { Template } from '../api';
 
@@ -41,53 +41,80 @@ export const DEPTH_MEANS: Record<string, string> = {
     Deep: 'Every check, and how problems combine. Takes longest and uses the most credits.',
 };
 
-export type KindId = 'web' | 'api' | 'external' | 'internal' | 'code' | 'cloud' | 'android' | 'chatbot';
-
-export interface Kind {
-    id: KindId;
-    label: string;
-    family: string;
+export interface Hint {
+    /** What it is to be given. */
     asks: string;
     example: string;
     /** What it can't do without. */
     needs?: string;
 }
 
-export const KINDS: Kind[] = [
-    { id: 'web', label: 'Web app', family: 'web-app-pentest', asks: 'Web address', example: 'https://app.example.com' },
-    { id: 'api', label: 'API', family: 'api-security-testing', asks: 'Address of the API or its documentation', example: 'https://api.example.com/openapi.json' },
-    { id: 'external', label: 'External network', family: 'network-external-pentest', asks: 'Domain, IP address or range', example: 'example.com' },
-    { id: 'internal', label: 'Internal network', family: 'network-internal-pentest', asks: 'IP address or range', example: '10.0.0.0/24', needs: 'Agents need a way into this network: a shell connected to the workspace in Strobes. Without one, it stops at the first phase.' },
-    { id: 'code', label: 'Source code', family: 'code-review', asks: 'Repository address', example: 'https://github.com/acme/portal' },
-    { id: 'cloud', label: 'Cloud', family: 'cloud', asks: 'Account, subscription or project', example: '123456789012', needs: 'The account’s credential must be attached to the workspace in Strobes. Without it, it stops at the first phase.' },
-    { id: 'android', label: 'Android app', family: 'mobile-app-pentest', asks: 'Package name', example: 'com.example.app' },
-    { id: 'chatbot', label: 'AI chatbot', family: 'llm-pentest', asks: 'Address of the chatbot', example: 'https://chat.example.com' },
+const SHELL = 'Agents need a way into this network: a shell connected to the workspace in Strobes. Without one, it stops at the first phase.';
+
+const HINTS: Record<string, Hint> = {
+    'web-app-pentest': { asks: 'Web address', example: 'https://app.example.com' },
+    'api-security-testing': { asks: 'Address of the API or its documentation', example: 'https://api.example.com/openapi.json' },
+    'network-external-pentest': { asks: 'Domain, IP address or range', example: 'example.com' },
+    'network-internal-pentest': { asks: 'IP address or range', example: '10.0.0.0/24', needs: SHELL },
+    'ad-pentest': { asks: 'Active Directory domain', example: 'corp.example.com', needs: SHELL },
+    'mobile-app-pentest': { asks: 'Package name', example: 'com.example.app' },
+    'llm-pentest': { asks: 'Address of the chatbot', example: 'https://chat.example.com' },
+    'red-team': { asks: 'Domain, wildcard or IP range', example: '*.example.com' },
+    'code-review': { asks: 'Repository address', example: 'https://github.com/acme/portal' },
+    cloud: { asks: 'Account, subscription or project', example: '123456789012', needs: 'The account’s credential must be attached to the workspace in Strobes. Without it, it stops at the first phase.' },
+    'threat-model': { asks: 'System, address or repository', example: 'https://github.com/acme/portal' },
+    'supply-chain-security': { asks: 'Repository address', example: 'https://github.com/acme/portal' },
+    'attack-surface-monitoring': { asks: 'Domain, wildcard or IP range', example: 'example.com' },
+    'threat-hunting': { asks: 'Domain, network or system', example: 'example.com' },
+    'code-remediation': { asks: 'Repository address', example: 'https://github.com/acme/portal' },
+};
+export const hintOf = (family: string): Hint => HINTS[family] ?? { asks: 'Target', example: 'https://app.example.com' };
+
+const PURPOSES: [string, string[]][] = [
+    ['Test', ['web-app-pentest', 'api-security-testing', 'network-external-pentest', 'network-internal-pentest', 'ad-pentest', 'mobile-app-pentest', 'llm-pentest', 'red-team']],
+    ['Review', ['code-review', 'cloud', 'threat-model', 'supply-chain-security']],
+    ['Watch and hunt', ['attack-surface-monitoring', 'threat-hunting', 'attack_path_discovery']],
+    ['Fix', ['code-remediation']],
 ];
+/** Offered where nothing has run yet: one or two of each purpose. */
+const FIRST = ['web-app-pentest', 'api-security-testing', 'network-external-pentest', 'code-review', 'cloud', 'threat-model', 'attack-surface-monitoring', 'code-remediation'];
+export const firstOf = (families: Family[]): Family[] => FIRST.flatMap((id) => families.find((f) => f.id === id) ?? []);
+
+/** By what they are for; the organization's own after Strobes', and what is not known here last. */
+export function byPurpose(families: Family[]): { label: string; families: Family[] }[] {
+    const known = new Set(PURPOSES.flatMap(([, ids]) => ids));
+    const isOwn = (f: Family) => f.id.startsWith('custom:');
+    return [
+        ...PURPOSES.map(([label, ids]) => ({ label, families: ids.flatMap((id) => families.find((f) => f.id === id) ?? []) })),
+        { label: 'Yours', families: families.filter(isOwn) },
+        { label: 'Other', families: families.filter((f) => !isOwn(f) && !known.has(f.id)) },
+    ].filter((g) => g.families.length > 0);
+}
 
 const isPrivate = (ip: string) => /^(10|127)\.|^192\.168\.|^169\.254\.|^172\.(1[6-9]|2\d|3[01])\./.test(ip);
 
-/** What a target looks like, or null while that isn't clear. */
-export function kindOf(target: string): KindId | null {
+/** The workflow that fits a target by its look, or null while that isn't clear. */
+export function fits(target: string): string | null {
     const t = target.trim().toLowerCase();
-    if (/^git@|\.git$|^(https?:\/\/)?(www\.)?(github\.com|gitlab\.com|bitbucket\.org)\/./.test(t)) return 'code';
-    if (/\.apk$|play\.google\.com\/store/.test(t) || /^(com|org|net|io|co|in)\.[a-z][\w]*(\.\w+)+$/.test(t)) return 'android';
+    if (/^git@|\.git$|^(https?:\/\/)?(www\.)?(github\.com|gitlab\.com|bitbucket\.org)\/./.test(t)) return 'code-review';
+    if (/\.apk$|play\.google\.com\/store/.test(t) || /^(com|org|net|io|co|in)\.[a-z][\w]*(\.\w+)+$/.test(t)) return 'mobile-app-pentest';
     const ip = /^(\d{1,3}(?:\.\d{1,3}){3})(\/\d{1,2}|\s*-\s*[\d.]+)?$/.exec(t);
-    if (ip) return isPrivate(ip[1]) ? 'internal' : 'external';
-    if (/^\*\./.test(t)) return 'external';
+    if (ip) return isPrivate(ip[1]) ? 'network-internal-pentest' : 'network-external-pentest';
+    if (/^\*\./.test(t)) return 'network-external-pentest';
     const host = /^(?:https?:\/\/)?([^\s/:?#]+\.[^\s/:?#]+|localhost)(?::\d+)?([/?#]\S*)?$/.exec(t);
     if (!host) return null;
-    if (/^api[.-]/.test(host[1]) || /\/(api|graphql)(\/|$)|openapi|swagger/.test(host[2] ?? '')) return 'api';
-    return 'web';
+    if (/^api[.-]/.test(host[1]) || /\/(api|graphql)(\/|$)|openapi|swagger/.test(host[2] ?? '')) return 'api-security-testing';
+    return 'web-app-pentest';
 }
 
-/** "app.example.com web app pentest": found again among many. */
+/** "app.example.com · Web App Pentest": found again among many. */
 export function workspaceName(target: string, what: string): string {
     const short = target.trim().replace(/^[a-z]+:\/\//i, '').replace(/^git@/, '').replace(/[?#].*$/, '').replace(/\/+$/, '').replace(/\.git$/, '').replace(/^(github\.com|gitlab\.com|bitbucket\.org)[/:]/, '');
     const name = [short.length > 60 ? `${short.slice(0, 60)}…` : short, what].filter(Boolean).join(' · ');
     return name || 'New workspace';
 }
 
-/** What a kind is asked for goes in whichever variable the workflow has for it. */
+/** What is worked on goes in whichever variable the workflow has for it. */
 export const isTarget = (variable: string): boolean => variable === 'target' || variable === 'cloud_account';
 
 /** By phases: the server counts the tasks only of those it has come to. */

@@ -9,7 +9,7 @@ import { useBrowsers } from './browser';
 import { EvidenceProvider } from './evidence';
 import Findings from './findings';
 import Home from './home';
-import { LaunchForm, Launcher, type Launch } from './launcher';
+import { FirstWorkflows, Launcher, type Launch } from './launcher';
 import { isOrganizations, LIBRARY, type LibraryPage } from './library';
 import AttackPaths from './library/attack-paths';
 import Learnings from './library/learnings';
@@ -32,9 +32,10 @@ import { ToastProvider, useToasts } from './toasts';
 import { Loading } from './turns';
 import { withSuggestion } from '../model/tasks';
 import { forgetTranscripts } from './use-transcript';
-import { useAttached, useJobs, useWorkspace } from './use-workspace';
+import Tasks, { LISTED } from './tasks';
+import { useAttached, useJobs, STARTED, useWorkspace } from './use-workspace';
 
-type Page = { kind: 'home' | LibraryPage } | { kind: 'findings'; id: number | null } | { kind: 'assets'; id: number | null } | { kind: 'task'; id: string };
+type Page = { kind: 'home' | 'tasks' | LibraryPage } | { kind: 'findings'; id: number | null } | { kind: 'assets'; id: number | null } | { kind: 'task'; id: string };
 
 type Draft = string | ((now: string) => string);
 
@@ -102,12 +103,11 @@ interface WorkspaceViewProps {
     onAssets: (assets: Asset[]) => void;
     onSettings: () => void;
     onLaunch: (launch: Launch) => void;
-    onStarted: (workspaceId: string, template: Template) => void;
     hasBrowserWindow: boolean;
 }
 
 /** Keyed by workspace, so nothing of one shows in the next. */
-const WorkspaceView: React.FC<WorkspaceViewProps> = ({ workspace, onRenamed, page, draft, view, onDraft, onPage, onView, onFindings, onAssets, onSettings, onLaunch, onStarted, hasBrowserWindow }) => {
+const WorkspaceView: React.FC<WorkspaceViewProps> = ({ workspace, onRenamed, page, draft, view, onDraft, onPage, onView, onFindings, onAssets, onSettings, onLaunch, hasBrowserWindow }) => {
     const data = useWorkspace(workspace.id);
     const attached = useAttached();
     const jobs = useJobs();
@@ -176,6 +176,7 @@ const WorkspaceView: React.FC<WorkspaceViewProps> = ({ workspace, onRenamed, pag
                                         shown={page.kind}
                                         tabs={[
                                             { id: 'home', label: 'Overview' },
+                                            { id: 'tasks', label: 'Tasks', count: data.threads.length < LISTED ? data.threads.length : `${LISTED}+` },
                                             { id: 'findings', label: 'Findings', count: data.findings.length },
                                             { id: 'assets', label: 'Assets', count: data.assets?.length },
                                             { id: 'paths', label: LIBRARY.paths.label },
@@ -186,7 +187,9 @@ const WorkspaceView: React.FC<WorkspaceViewProps> = ({ workspace, onRenamed, pag
                                         onPick={(id) => onPage(id === 'findings' || id === 'assets' ? { kind: id, id: null } : { kind: id } as Page)}
                                     />
                                 )}
-                                {page.kind === 'findings' ? (
+                                {page.kind === 'tasks' ? (
+                                    <Tasks workspaceId={workspace.id} data={data} attached={attached} onOpen={open} onNew={() => { onPage({ kind: 'home' }); window.setTimeout(() => document.querySelector<HTMLElement>('.composer textarea')?.focus(), 250); }} />
+                                ) : page.kind === 'findings' ? (
                                     <Findings workspaceId={workspace.id} findings={data.findings} loaded={data.findingsLoaded} selected={page.id} onSelect={(id) => onPage({ kind: 'findings', id })} onAsset={toAsset} />
                                 ) : page.kind === 'assets' ? (
                                     <Assets
@@ -203,9 +206,9 @@ const WorkspaceView: React.FC<WorkspaceViewProps> = ({ workspace, onRenamed, pag
                                     : page.kind === 'paths' ? <AttackPaths workspaceId={workspace.id} onFinding={toFinding} />
                                     : page.kind === 'learnings' ? <Learnings workspaceId={workspace.id} />
                                     : page.kind === 'skills' ? <Skills workspaceId={workspace.id} />
-                                    : page.kind === 'workflows' ? <Workflows onStart={(template) => onLaunch({ into: null, template })} />
+                                    : page.kind === 'workflows' ? <Workflows onStart={(template) => onLaunch({ into: null, slug: template.slug })} />
                                     : (
-                                    <Home workspaceId={workspace.id} data={data} text={draft} onText={onDraft} onOpen={open} onFindings={(f) => onPage({ kind: 'findings', id: f?.id ?? null })} onLaunch={launchHere} onStarted={(t) => { data.refresh(); onStarted(workspace.id, t); }} onWorkflow={() => onView('workflow')} onBrowse={() => onPage({ kind: 'workflows' })} />
+                                    <Home workspaceId={workspace.id} data={data} text={draft} onText={onDraft} onOpen={open} onFindings={(f) => onPage({ kind: 'findings', id: f?.id ?? null })} onLaunch={(slug) => onLaunch({ into: workspace.id, slug })} onWorkflow={() => onView('workflow')} />
                                 )}
                             </>
                         )}
@@ -357,11 +360,11 @@ const Main: React.FC<{ session: Session; onSession: (s: Session) => void; onAddP
     const started = useCallback((ws: string, template: Template) => {
         setLaunch(null);
         go(ws);
+        window.dispatchEvent(new Event(STARTED));
         show('workflow');
         say(`${template.name} is running`);
         void load();
     }, [go, show, say, load]);
-    const browse = () => { setLaunch(null); setPage({ kind: 'workflows' }); };
     const onScreen = page.kind === 'task' ? page.id : null;
     useEffect(() => void api.taskOnScreen(onScreen).catch(() => undefined), [onScreen]);
     // A notification was clicked; one may have started the app.
@@ -414,7 +417,6 @@ const Main: React.FC<{ session: Session; onSession: (s: Session) => void; onAddP
                     onAssets={setAssets}
                     onSettings={() => setOverlay('settings')}
                     onLaunch={setLaunch}
-                    onStarted={started}
                     hasBrowserWindow={!session.hideBrowser}
                 />
             ) : (
@@ -430,7 +432,7 @@ const Main: React.FC<{ session: Session; onSession: (s: Session) => void; onAddP
                                 <Button look="line" onClick={() => setOverlay('settings')}>Settings</Button>
                             </div>
                         </div>
-                    )}{isUnknown && (isLooking || looked.current !== selected ? <Loading label="Opening" /> : <div className="empty"><p>This workspace can’t be opened. It may have been archived, or you may not have access.</p></div>)}{workspaces?.length === 0 && <div className="first"><h1>Start your first pentest</h1><LaunchForm workspaces={[]} into={null} onStarted={started} /></div>}</section>
+                    )}{isUnknown && (isLooking || looked.current !== selected ? <Loading label="Opening" /> : <div className="empty"><p>This workspace can’t be opened. It may have been archived, or you may not have access.</p></div>)}{workspaces?.length === 0 && <div className="first"><h1>What should agents do first?</h1><FirstWorkflows onPick={(slug) => setLaunch({ into: null, slug })} /></div>}</section>
             )}
             <Palette
                 open={overlay === 'search'}
@@ -448,7 +450,7 @@ const Main: React.FC<{ session: Session; onSession: (s: Session) => void; onAddP
                 ask={hasExpired && !isTold && !!workspaces ? { title: 'Sign in again', body: 'Your sign-in has expired or was revoked. What is on screen stays, but nothing new is loaded and messages can’t be sent.', action: 'Sign in', isSafe: true, run: onAddProfile } : null}
                 onClose={() => setIsTold(true)}
             />
-            <Launcher launch={launch} workspaces={workspaces ?? []} onClose={() => setLaunch(null)} onStarted={started} onBrowse={workspace && browse} />
+            <Launcher launch={launch} workspaces={workspaces ?? []} onClose={() => setLaunch(null)} onStarted={started} />
             <Settings open={overlay === 'settings'} session={session} onSession={onSession} onSetup={onSetup} onClose={() => setOverlay(null)} />
         </div>
     );

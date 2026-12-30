@@ -434,6 +434,8 @@ export const api = {
     useLocalModel: (name: string) => invoke<number>('use_local_model', { name }),
     models: () => list<{ default_id: number | null; models: Model[] }>('models'),
     runs: () => list<{ runs: Run[] }>('runs').then((r) => r.runs),
+    /** Past those `threads` gives, where the server can. */
+    allThreads: (ws: string) => list<Thread[]>('all_threads', ws),
     recent: () => list<Thread[]>('recent'),
 
     assets: (workspaceId: string) => invoke<Asset[]>('assets', { workspaceId }),

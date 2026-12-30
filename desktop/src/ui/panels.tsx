@@ -169,8 +169,8 @@ const Workflow: React.FC<PanelProps> = ({ workspaceId, data, onWorkflows }) => {
         return (
             <div className="empty">
                 <Flow size={32} />
-                <p>Agents go through a whole pentest, phase by phase. None has run in this workspace.</p>
-                <Button look="solid" onClick={onWorkflows}>Start a pentest</Button>
+                <p>A workflow takes agents through a whole job, phase by phase. None has run in this workspace.</p>
+                <Button look="line" onClick={onWorkflows}>Start a workflow</Button>
             </div>
         );
     }

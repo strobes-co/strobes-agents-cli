@@ -129,7 +129,7 @@ const Workflows: React.FC<{ onStart: (template: Template) => void }> = ({ onStar
     return (
         <>
             <Split
-                search="Search workflows" query={query} onQuery={setQuery} isEmpty={hits.length === 0 && !!needle} shownKey={editing ? `edit ${editing.overwrite}` : open?.slug ?? ''}
+                search="Search workflows" query={query} onQuery={setQuery} isEmpty={hits.length === 0 && !!needle} shownKey={editing ? `edit ${editing.overwrite}` : family?.id ?? ''}
                 add={{ label: 'New workflow', onClick: () => setEditing({ spec: newWorkflow(), overwrite: null }) }}
                 head={<Segments label="Whose" value={whose} options={[{ value: 'system', label: 'By Strobes' }, { value: 'org', label: 'Yours' }]} onChange={(w) => { setWhose(w); setEditing(null); }} />}
                 list={<>{families.map((f) => <Item key={f.id} group="workflow" isOpen={!editing && f === family} icon={<Flow size={16} />} title={f.name} meta={f.variants.length > 1 ? `${f.variants.length} ways` : undefined} onClick={() => { setPicked(f.variants[0].template.slug); setVariant(''); setEditing(null); }} />)}{whose === 'org' && hits.length === 0 && !needle && <p className="note">Yours show here. Copy one of Strobes’ and change it, or make a new one.</p>}</>}

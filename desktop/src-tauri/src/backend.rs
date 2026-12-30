@@ -460,6 +460,7 @@ impl Backend {
         let ws = || workspace_id.ok_or_else(|| "Pick a workspace first.".to_string()).and_then(uuid);
         let path = match what {
             "threads" => format!("/cli/threads/?workspace_id={}", ws()?),
+            "all_threads" => format!("/cli/threads/?workspace_id={}&limit=300", ws()?),
             "findings" => format!("/cli/workspaces/{}/findings/?limit=1000", ws()?),
             "approvals" => format!("/cli/workspaces/{}/approvals/?state=pending&limit=200", ws()?),
             "credits" => format!("/cli/credits/?workspace_id={}", ws()?),

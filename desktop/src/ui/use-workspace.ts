@@ -12,6 +12,9 @@ const NONE: Finding[] = [];
 /** A finished run settles a moment before the lists know. */
 const SETTLE_MS = 1000;
 
+/** Said to the window when a workflow was started. */
+export const STARTED = 'workflow-started';
+
 export interface WorkspaceData {
     threads: Thread[];
     groups: TaskGroups;
@@ -71,6 +74,12 @@ export function useWorkspace(workspaceId: string): WorkspaceData {
         return () => {
             pollRef.current += 1;
         };
+    }, [refresh]);
+
+    // Started from outside this page: seen at once, not at the next poll.
+    useEffect(() => {
+        window.addEventListener(STARTED, refresh);
+        return () => window.removeEventListener(STARTED, refresh);
     }, [refresh]);
 
     const groups = useMemo(() => groupTasks(threads, approvals), [threads, approvals]);

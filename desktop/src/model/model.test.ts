@@ -5,7 +5,7 @@ import type { Approval, Asset, Finding, SavedEvent, Thread } from '../api';
 import { assetName, assetType, findingsOn, sortAssets } from './assets';
 import { parsePairs, splitCommand } from './command';
 import { explain } from './errors';
-import { familiesOf, kindOf, usual, workspaceName } from './launch';
+import { byPurpose, familiesOf, fits, usual, workspaceName } from './launch';
 import { citeEvidence, labelOf, refsIn, toneOf, type Evidence } from './evidence';
 import { buildFeed } from './feed';
 import { groupTasks, listRequests, openState, shortAge, tasksSentence } from './tasks';
@@ -24,7 +24,7 @@ const thread = (id: string, status: string): Thread => ({
 });
 const approval = (id: string, thread_id: string): Approval => ({ id, thread_id, module: 'assets', summary: `Create ${id}`, created_at: null });
 
-describe('starting a pentest', () => {
+describe('starting a workflow', () => {
     const t = (slug: string, name: string) => ({ slug, name, description: '', version: '1', phaseCount: 1, requiredVariables: ['target'], phases: [] });
     it('takes a workflow in three depths, or for three clouds, as one', () => {
         const all = familiesOf([t('web-app-pentest-deep', 'Web App Pentest — Deep'), t('web-app-pentest-fast', 'Web App Pentest — Fast'), t('web-app-pentest-standard', 'Web App Pentest — Standard'), t('cloud-review', 'AWS'), t('gcp-cloud-review', 'GCP'), t('red-team', 'Red Team'), t('custom:my-fast', 'Mine - Fast')]);
@@ -35,11 +35,15 @@ describe('starting a pentest', () => {
     });
     it('knows a target by its look', () => {
         const looks: Record<string, string | null> = {
-            'https://app.example.com/login': 'web', 'example.com': 'web', 'localhost:3000': 'web', 'https://api.example.com/v1': 'api', 'https://example.com/openapi.json': 'api',
-            'https://github.com/acme/portal': 'code', 'git@git.acme.com:x/y.git': 'code', '10.0.0.0/24': 'internal', '172.20.1.5': 'internal', '172.32.0.0/24': 'external', '8.8.8.8': 'external', '*.example.com': 'external',
-            'com.example.app': 'android', 'https://play.google.com/store/apps/details?id=x': 'android', '': null, 'our portal': null,
+            'https://app.example.com/login': 'web-app-pentest', 'example.com': 'web-app-pentest', 'localhost:3000': 'web-app-pentest', 'https://api.example.com/v1': 'api-security-testing', 'https://example.com/openapi.json': 'api-security-testing',
+            'https://github.com/acme/portal': 'code-review', 'git@git.acme.com:x/y.git': 'code-review', '10.0.0.0/24': 'network-internal-pentest', '172.20.1.5': 'network-internal-pentest', '172.32.0.0/24': 'network-external-pentest', '8.8.8.8': 'network-external-pentest', '*.example.com': 'network-external-pentest',
+            'com.example.app': 'mobile-app-pentest', 'https://play.google.com/store/apps/details?id=x': 'mobile-app-pentest', '': null, 'our portal': null,
         };
-        for (const [target, kind] of Object.entries(looks)) expect([target, kindOf(target)]).toEqual([target, kind]);
+        for (const [target, kind] of Object.entries(looks)) expect([target, fits(target)]).toEqual([target, kind]);
+    });
+    it('lists them by purpose, and leaves none out', () => {
+        const all = familiesOf(['red-team', 'code-remediation', 'custom:x', 'something-new', 'code-review-fast', 'code-review-deep'].map((slug) => t(slug, slug)));
+        expect(byPurpose(all).map((g) => [g.label, g.families.map((f) => f.id).join()])).toEqual([['Test', 'red-team'], ['Review', 'code-review'], ['Fix', 'code-remediation'], ['Yours', 'custom:x'], ['Other', 'something-new']]);
     });
     it('names the workspace after it', () => {
         expect(workspaceName('https://app.example.com/?a=1', 'Web app')).toBe('app.example.com · Web app');

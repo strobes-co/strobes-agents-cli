@@ -3,14 +3,14 @@
 import { Checkmark, Debug, ErrorOutline } from '@carbon/icons-react';
 import { AnimatePresence, motion } from 'motion/react';
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { api, type Finding, type RunOptions, type Template } from '../api';
+import { api, type Finding, type RunOptions } from '../api';
 import { buildFeed, type FeedEntry } from '../model/feed';
 import { isOver } from '../model/launch';
 import { shortAge, tasksSentence, withSuggestion } from '../model/tasks';
 import Avatar from './avatar';
 import Composer from './composer';
 import { Button, Count, Severity, StateMark } from './kit';
-import { LaunchForm } from './launcher';
+import { FirstWorkflows } from './launcher';
 import { move } from './motion';
 import RequestBar from './request-bar';
 import { useStickToEnd } from './stick';
@@ -59,13 +59,11 @@ interface HomeProps {
     onText: (text: string | ((now: string) => string)) => void;
     onOpen: (threadId: string) => void;
     onFindings: (finding?: Finding) => void;
-    onLaunch: () => void;
-    onStarted: (template: Template) => void;
+    onLaunch: (slug?: string) => void;
     onWorkflow: () => void;
-    onBrowse: () => void;
 }
 
-const Home: React.FC<HomeProps> = ({ workspaceId, data, text, onText, onOpen, onFindings, onLaunch, onStarted, onWorkflow, onBrowse }) => {
+const Home: React.FC<HomeProps> = ({ workspaceId, data, text, onText, onOpen, onFindings, onLaunch, onWorkflow }) => {
     const { fail } = useToasts();
     const { findings, groups, requests, loaded, failed, findingsLoaded, workflow, refresh } = data;
     const entries = useMemo(() => buildFeed(findings, groups.finished), [findings, groups.finished]);
@@ -137,8 +135,8 @@ const Home: React.FC<HomeProps> = ({ workspaceId, data, text, onText, onOpen, on
                                 </News>
                             ))}
                             <News title={isNew ? 'Ready when you are' : 'Where things stand'} isWorking={groups.active.some((t) => t.state === 'running')}>
-                                <p>{isNew ? 'Nothing has run here yet. Start a pentest, or describe any other task below.' : tasksSentence(groups)}{!isNew && findingsLoaded && findings.length === 0 && ' No findings so far.'}</p>
-                                {isNew && <LaunchForm workspaces={[]} into={workspaceId} isHere onStarted={(_, t) => onStarted(t)} onBrowse={onBrowse} />}
+                                <p>{isNew ? 'Nothing has run here yet. Start a workflow, or describe any task below.' : tasksSentence(groups)}{!isNew && findingsLoaded && findings.length === 0 && ' No findings so far.'}</p>
+                                {isNew && <FirstWorkflows onPick={onLaunch} />}
                                 {workflow && !isOver(workflow.status) && <WorkflowProgress workflow={workflow} onOpen={onWorkflow} />}
                                 {findings.length > 0 && (
                                     <button type="button" className="tally" onClick={() => onFindings()}>
@@ -149,7 +147,7 @@ const Home: React.FC<HomeProps> = ({ workspaceId, data, text, onText, onOpen, on
                                 )}
                             </News>
                             {!isNew && <div className="starters">
-                                <Button look="line" onClick={onLaunch}>Start a pentest</Button>
+                                <Button look="line" onClick={() => onLaunch()}>Start a workflow</Button>
                                 {STARTERS.map((s) => <Button key={s.label} look="line" title={s.text} onClick={() => onText((now) => withSuggestion(now, s.text))}>{s.label}</Button>)}
                             </div>}
                         </>

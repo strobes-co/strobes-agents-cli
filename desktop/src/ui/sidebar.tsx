@@ -1,6 +1,6 @@
 /** Where to go: the workspace's pages, other workspaces, recent tasks, the organization. */
 
-import { Add, ChevronSort, Edit, Flow, Search, Settings as Gear } from '@carbon/icons-react';
+import { Add, ChevronSort, Edit, Play, Search, Settings as Gear } from '@carbon/icons-react';
 import { motion } from 'motion/react';
 import React, { useState } from 'react';
 import { api, type Run, type Session, type Thread, type Workspace } from '../api';
@@ -19,7 +19,7 @@ const SHOWN_WORKSPACES = 8;
 const MOST_WORKSPACES = 60;
 const SHOWN_TASKS = 7;
 
-export type SidePage = 'home' | 'findings' | 'assets' | LibraryPage;
+export type SidePage = 'home' | 'tasks' | 'findings' | 'assets' | LibraryPage;
 
 interface SidebarProps {
     session: Session;
@@ -90,15 +90,15 @@ const Sidebar: React.FC<SidebarProps> = (props) => {
     return (
         <aside className="side" aria-label="Navigation">
             <div className="side__top" data-tauri-drag-region><Wordmark height={14} /></div>
-            <div className="side__start"><Button look="solid" onClick={props.onLaunch}><Flow size={16} />Start a pentest</Button></div>
             <nav>
                 <button type="button" className="nav" disabled={!selected} onClick={props.onNewTask}><Edit size={16} /><span>New task</span><kbd>⌘N</kbd></button>
+                <button type="button" className="nav" onClick={props.onLaunch}><Play size={16} /><span>Start a workflow</span><kbd>⇧⌘N</kbd></button>
                 <button type="button" className="nav" onClick={props.onSearch}><Search size={16} /><span>Search</span><kbd>⌘K</kbd></button>
             </nav>
             <div className="side__scroll">
                 <header><h2>Workspaces</h2><IconButton label="New workspace" side="right" onClick={() => setIsNaming(true)}><Add size={16} /></IconButton></header>
                 {!workspaces && !failed && <Loading label="Loading" />}
-                {workspaces?.length === 0 && <p className="note">Starting a pentest makes one.</p>}
+                {workspaces?.length === 0 && <p className="note">Starting a workflow makes one.</p>}
                 {shown.map((w) => {
                     const count = runs.filter((r) => r.workspace_id === w.id).length;
                     return (
