@@ -37,9 +37,44 @@ jobs:
       - run: cargo test --lib local_models
       - run: cargo test --test local_models_link
 
+  # Models on the user's own computer, with the real Ollama.
+  local-models:
+    name: Local models (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Install Ollama
+        if: runner.os == 'Linux'
+        run: curl -fsSL https://ollama.com/install.sh | sh
+      - name: Install Ollama
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          irm https://ollama.com/install.ps1 | iex
+          "$env:LOCALAPPDATA\Programs\Ollama" >> $env:GITHUB_PATH
+      - name: Get a small model
+        shell: bash
+        run: |
+          curl -s --retry 20 --retry-delay 2 --retry-all-errors http://127.0.0.1:11434/api/version || { (ollama serve > ollama.log 2>&1 &); curl -s --retry 20 --retry-delay 2 --retry-all-errors http://127.0.0.1:11434/api/version; }
+          ollama pull llama3.2:1b
+      - run: cargo test --test local_models_link -- --ignored --nocapture
+        env:
+          STROBES_TEST_MODEL: llama3.2:1b
+
   desktop:
-    name: Desktop app (tests)
-    runs-on: macos-latest
+    name: Desktop app (tests, ${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
     defaults:
       run:
         working-directory: desktop
@@ -54,6 +89,9 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: desktop/src-tauri
+      - name: Libraries for the window
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev
       - run: npm ci
       - run: npm test
       - run: npm run build

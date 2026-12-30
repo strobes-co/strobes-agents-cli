@@ -164,18 +164,87 @@ async fn from_ollama() -> Vec<LocalModel> {
 }
 
 async fn from_lm_studio() -> Vec<LocalModel> {
-    let Some(list) = read(format!("{}/api/v0/models", lm_studio()), None).await else { return Vec::new() };
+    let base = lm_studio();
+    if let Some(list) = read(format!("{base}/api/v1/models"), None).await {
+        return list["models"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|m| m["type"] == "llm")
+            .filter_map(|m| {
+                let context = m["max_context_length"].as_u64()?;
+                let can = &m["capabilities"];
+                let problem = judge(context, can["trained_for_tool_use"] != false);
+                Some(LocalModel { name: m["key"].as_str()?.into(), runner: Runner::LmStudio, context, thinks: can["reasoning"].is_object(), problem })
+            })
+            .collect();
+    }
+    // One from before 0.4 can't be told how much to read: as it was loaded there.
+    let Some(list) = read(format!("{base}/api/v0/models"), None).await else { return Vec::new() };
     let models = list["data"].as_array().cloned().unwrap_or_default();
     models
         .iter()
         .filter(|m| matches!(m["type"].as_str(), Some("llm" | "vlm")))
         .filter_map(|m| {
-            // Its window is set where it is loaded, in LM Studio.
-            let context = m["loaded_context_length"].as_u64().or_else(|| m["max_context_length"].as_u64())?;
+            let context = m["loaded_context_length"].as_u64().unwrap_or(0);
             let can_use_tools = m["capabilities"].as_array().is_none_or(|c| c.iter().any(|x| x == "tool_use"));
-            Some(LocalModel { name: m["id"].as_str()?.into(), runner: Runner::LmStudio, context, thinks: true, problem: judge(context, can_use_tools) })
+            let problem = if can_use_tools && context < LEAST_CONTEXT {
+                Some("Load it in LM Studio with a context length of 65536 or more first.")
+            } else {
+                judge(context, can_use_tools)
+            };
+            Some(LocalModel { name: m["id"].as_str()?.into(), runner: Runner::LmStudio, context, thinks: false, problem })
         })
         .collect()
+}
+
+/// The loaded copy of an LM Studio model that reads at least this much, loaded
+/// if there is none. Left to itself it loads one that reads 8k, whatever the
+/// model can, and an agent's first message is longer than that.
+async fn studio_copy(name: &str, context: u64) -> Result<String> {
+    // Two requests at once would load it twice.
+    static ONE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _one = ONE.lock().await;
+    let base = lm_studio();
+    let Some(list) = read(format!("{base}/api/v1/models"), None).await else { return Ok(name.to_string()) };
+    let model = list["models"].as_array().and_then(|m| m.iter().find(|m| m["key"] == name)).cloned().unwrap_or_default();
+    let mut small = Vec::new();
+    for copy in model["loaded_instances"].as_array().into_iter().flatten() {
+        let Some(id) = copy["id"].as_str() else { continue };
+        if copy["config"]["context_length"].as_u64().unwrap_or(0) >= context {
+            return Ok(id.to_string());
+        }
+        small.push(id.to_string());
+    }
+    // There may not be room for both.
+    for id in small {
+        let _ = http().post(format!("{base}/api/v1/models/unload")).json(&json!({"instance_id": id})).timeout(Duration::from_secs(30)).send().await;
+    }
+    // Gone again after half an hour without use.
+    let load = json!({"model": name, "context_length": context, "ttl_seconds": 1800});
+    let got = http().post(format!("{base}/api/v1/models/load")).json(&load).timeout(Duration::from_secs(600)).send().await.context("LM Studio didn't load the model")?;
+    let is_loaded = got.status().is_success();
+    let text = got.text().await.unwrap_or_default();
+    if !is_loaded {
+        bail!("{}", reason(&text));
+    }
+    let v: Value = serde_json::from_str(&text).unwrap_or_default();
+    Ok(v["instance_id"].as_str().unwrap_or(name).to_string())
+}
+
+/// As `window`: LM Studio refuses what there is no room for.
+async fn studio_window(name: &str, most: u64) -> Result<u64> {
+    if read(format!("{}/api/v1/models", lm_studio()), None).await.is_none() {
+        return Ok(most);
+    }
+    let mut why = anyhow!("LM Studio didn't load the model");
+    for w in WINDOWS.into_iter().filter(|w| *w <= most) {
+        match studio_copy(name, w).await {
+            Ok(_) => return Ok(w),
+            Err(e) => why = e,
+        }
+    }
+    Err(why)
 }
 
 pub async fn find() -> Vec<LocalModel> {
@@ -233,7 +302,7 @@ pub async fn pick(api: &ApiClient, name: &str) -> Result<Picked> {
     }
     let context = match model.runner {
         Runner::Ollama => window(name, model.context).await,
-        Runner::LmStudio => model.context,
+        Runner::LmStudio => studio_window(name, model.context).await?,
     };
     let body = json!({"device": device(), "device_name": device_name(), "model": name, "context_length": context});
     let made = api.cli_json("POST", "/cli/local-models/", Some(body)).await?;
@@ -479,7 +548,10 @@ async fn respond(body: &str, picked: &HashMap<String, Picked>, answer: &mut Answ
     let is_stream = body["stream"] == true;
     let (url, ask) = match model.runner {
         Runner::Ollama => (format!("{}/api/chat", ollama()), to_ollama(&body, &model, picked.context)),
-        Runner::LmStudio => (format!("{}/v1/chat/completions", lm_studio()), for_lm_studio(&body)),
+        Runner::LmStudio => {
+            let copy = patiently(answer, studio_copy(&name, picked.context)).await?;
+            (format!("{}/v1/chat/completions", lm_studio()), for_lm_studio(&body, &copy, model.thinks))
+        }
     };
     let mut got = patiently(answer, http().post(url).json(&ask).send()).await.context("The model on your computer didn't answer")?;
     if !got.status().is_success() {
@@ -505,7 +577,13 @@ async fn respond(body: &str, picked: &HashMap<String, Picked>, answer: &mut Answ
             // Bytes may end inside a letter; whole lines don't.
             lines.extend_from_slice(&piece);
             if let Some(n) = lines.iter().rposition(|b| *b == b'\n') {
-                ready.push_str(&String::from_utf8_lossy(&lines.drain(..=n).collect::<Vec<_>>()));
+                let whole = String::from_utf8_lossy(&lines.drain(..=n).collect::<Vec<_>>()).into_owned();
+                // It answers "200 OK" first, and says in there what went wrong.
+                if let Some(said) = error_in(&whole) {
+                    answer.fail(if said.starts_with(FULL) { 400 } else { 502 }, &said);
+                    return Ok(());
+                }
+                ready.push_str(&whole);
             }
         } else {
             lines.extend_from_slice(&piece);
@@ -543,13 +621,21 @@ async fn respond(body: &str, picked: &HashMap<String, Picked>, answer: &mut Answ
     Ok(())
 }
 
+/// An event with an error among an answer's. What the model writes is inside
+/// "choices", so an error it writes about is not taken for one.
+fn error_in(events: &str) -> Option<String> {
+    events.lines().filter_map(|l| serde_json::from_str::<Value>(l.strip_prefix("data:")?.trim()).ok()).find(|v| !v["error"].is_null() && v["choices"].is_null()).map(|v| reason(&v.to_string()))
+}
+
+const FULL: &str = "context_length_exceeded";
+
 /// In the words the server knows a full window by, so that it makes room.
 fn reason(text: &str) -> String {
     let v: Value = serde_json::from_str(text).unwrap_or_default();
     let said = v["error"]["message"].as_str().or_else(|| v["error"].as_str()).unwrap_or(text).trim();
     let low = said.to_lowercase();
     if low.contains("context size") || low.contains("context length") || low.contains("context window") {
-        return format!("context_length_exceeded: {said}");
+        return format!("{FULL}: {}", said.chars().take(1000).collect::<String>());
     }
     if said.is_empty() { "The model on your computer failed.".into() } else { said.chars().take(1000).collect() }
 }
@@ -559,11 +645,16 @@ fn reason(text: &str) -> String {
 // Ollama speaks OpenAI's too, but there it can't be told how much to read at
 // once, and drops the beginning of what is longer without saying so.
 
-fn for_lm_studio(body: &Value) -> Value {
+fn for_lm_studio(body: &Value, copy: &str, thinks: bool) -> Value {
     let mut b = body.clone();
+    let is_quick = thinks && body["think"] != true;
     if let Some(o) = b.as_object_mut() {
         for hint in ["think", "thinking", "reasoning", "reasoning_effort", "extra_body"] {
             o.remove(hint);
+        }
+        o.insert("model".into(), json!(copy));
+        if is_quick {
+            o.insert("reasoning_effort".into(), json!("none"));
         }
     }
     b
@@ -780,7 +871,11 @@ mod tests {
         assert_eq!((to["options"]["num_ctx"].as_u64(), to["options"]["num_predict"].as_u64(), &to["think"]), (Some(65_536), Some(900), &json!(true)));
         // Refused by models that don't think.
         assert!(to_ollama(&body, &LocalModel { thinks: false, ..model() }, 65_536)["think"].is_null());
-        assert!(for_lm_studio(&body)["reasoning_effort"].is_null());
+        let studio = for_lm_studio(&body, "m:1:2", true);
+        assert!(studio["reasoning_effort"].is_null() && studio["think"].is_null() && studio["model"] == "m:1:2");
+        let quick = json!({"model": "m", "think": false});
+        assert_eq!(for_lm_studio(&quick, "m", true)["reasoning_effort"], "none");
+        assert!(for_lm_studio(&quick, "m", false)["reasoning_effort"].is_null());
     }
 
     #[test]
@@ -808,5 +903,9 @@ mod tests {
         assert!(reason(r#"{"error":"request (9016 tokens) exceeds the available context size (8192 tokens)"}"#).starts_with("context_length_exceeded"));
         assert_eq!(reason(r#"{"error":{"message":"no"}}"#), "no");
         assert!(!reason("").is_empty());
+        // LM Studio's, in a stream that began well.
+        let said = "event: error\ndata: {\"error\":{\"message\":\"request (9 tokens) exceeds the available context size (8 tokens)\"}}\n\n";
+        assert!(error_in(said).unwrap().starts_with(FULL));
+        assert_eq!(error_in("data: {\"choices\":[{\"delta\":{\"content\":\"{\\\"error\\\":1}\"}}]}\n\ndata: [DONE]\n"), None);
     }
 }

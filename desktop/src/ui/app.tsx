@@ -253,7 +253,7 @@ const Main: React.FC<{ session: Session; onSession: (s: Session) => void; onAddP
 
     const load = useCallback(async () => {
         try {
-            const list = await api.workspaces();
+            const list = (await api.workspaces()).filter((w) => w.status !== 'archived');
             setFailed(null);
             setWorkspaces(list);
             // Opens where the person left off; the first list decides once.

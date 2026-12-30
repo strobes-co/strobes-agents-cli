@@ -119,16 +119,38 @@ async fn lm_studio(asks: Log) -> String {
                 let (line, body) = asked(&mut s).await;
                 let body: Value = serde_json::from_str(&body).unwrap_or_default();
                 match line.split(' ').nth(1).unwrap_or("") {
-                    "/api/v0/models" => answer(&mut s, 200, &json!({"data": [
-                        {"id": "studio", "type": "llm", "max_context_length": 200_000, "loaded_context_length": 70_000, "capabilities": ["tool_use"]},
-                        {"id": "plain", "type": "llm", "max_context_length": 200_000, "capabilities": []},
-                        {"id": "vectors", "type": "embeddings", "max_context_length": 512}]}).to_string()).await,
+                    "/api/v1/models" => {
+                        let copies: Vec<Value> = asks.lock().unwrap().iter().filter_map(|a| a.get("copy").cloned()).collect();
+                        let gone: Vec<Value> = asks.lock().unwrap().iter().filter_map(|a| a.get("instance_id").cloned()).collect();
+                        // It has loaded one by itself, as it does: too small.
+                        let all: Vec<Value> = std::iter::once(json!({"id": "studio", "config": {"context_length": 8192}})).chain(copies).filter(|c| !gone.contains(&c["id"])).collect();
+                        answer(&mut s, 200, &json!({"models": [
+                            {"key": "studio", "type": "llm", "max_context_length": 200_000, "capabilities": {"trained_for_tool_use": true, "reasoning": {"default": "on"}}, "loaded_instances": all},
+                            {"key": "plain", "type": "llm", "max_context_length": 200_000, "capabilities": {"trained_for_tool_use": false}, "loaded_instances": []},
+                            {"key": "vectors", "type": "embedding", "max_context_length": 512}]}).to_string()).await;
+                    }
+                    "/api/v1/models/unload" => {
+                        asks.lock().unwrap().push(body);
+                        answer(&mut s, 200, "{}").await;
+                    }
+                    "/api/v1/models/load" => {
+                        let context = body["context_length"].as_u64().unwrap();
+                        if context > 100_000 {
+                            return answer(&mut s, 500, r#"{"error":{"type":"model_load_failed","message":"insufficient system resources"}}"#).await;
+                        }
+                        asks.lock().unwrap().push(json!({"copy": {"id": "studio:2", "config": {"context_length": context}}}));
+                        answer(&mut s, 200, r#"{"instance_id":"studio:2","status":"loaded"}"#).await;
+                    }
                     "/v1/chat/completions" => {
                         asks.lock().unwrap().push(body.clone());
                         if body["stream"] != true {
                             return answer(&mut s, 200, r#"{"choices":[{"message":{"content":"whole"}}]}"#).await;
                         }
                         let _ = s.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n").await;
+                        if body["messages"][0]["content"] == "too long" {
+                            let _ = s.write_all(b"event: error\ndata: {\"error\":{\"message\":\"request (9 tokens) exceeds the available context size (8 tokens)\"}}\n\n").await;
+                            return;
+                        }
                         for piece in "data: {\"choices\":[{\"delta\":{\"content\":\"é你\"}}]}\n\ndata: [DONE]\n\n".as_bytes().chunks(5) {
                             let _ = s.write_all(piece).await;
                             let _ = s.flush().await;
@@ -263,7 +285,9 @@ async fn from_a_request_to_its_answer() {
     assert_eq!((good.id, good.context), (1000, 98_304));
     serving.add("good:latest", good);
     let studio_pick = local_models::pick(&api, "studio").await.unwrap();
-    assert_eq!((studio_pick.id, studio_pick.context), (1001, 70_000));
+    // Refused the largest; the small copy it had made way.
+    assert_eq!((studio_pick.id, studio_pick.context), (1001, 98_304));
+    assert!(studio.lock().unwrap().iter().any(|a| a["instance_id"] == "studio"));
     serving.add("studio", studio_pick);
     let rows = server.picked.lock().unwrap().clone();
     assert!(uuid::Uuid::parse_str(rows[0]["device"].as_str().unwrap()).is_ok() && rows[0]["device"] == rows[1]["device"]);
@@ -303,7 +327,13 @@ async fn from_a_request_to_its_answer() {
     server.ask("g", "studio", "hi", false).await;
     let (frames, text) = server.answer("g").await;
     assert_eq!((&frames[0]["content_type"], text.contains("whole")), (&json!("application/json"), true));
-    assert!(studio.lock().unwrap().iter().all(|b| b["think"].is_null()));
+    server.ask("f2", "studio", "too long", true).await;
+    let (frames, _) = server.answer("f2").await;
+    assert_eq!((&frames[0]["status"], frames[0]["message"].as_str().unwrap().starts_with("context_length_exceeded")), (&json!(400), true));
+    let studio_asks = studio.lock().unwrap().clone();
+    assert_eq!(studio_asks.iter().filter(|a| a["copy"].is_object()).count(), 1, "loaded once");
+    let chats: Vec<&Value> = studio_asks.iter().filter(|a| a["messages"].is_array()).collect();
+    assert!(chats.len() == 3 && chats.iter().all(|b| b["think"].is_null() && b["model"] == "studio:2"));
 
     // Stopped: the model is let go.
     server.ask("h", "good:latest", "forever", true).await;
@@ -342,5 +372,59 @@ async fn from_a_request_to_its_answer() {
         assert!(n < 200, "it still answers after signing out");
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
+    let _ = std::fs::remove_dir_all(home);
+}
+
+/// The same with the real Ollama, wherever it runs:
+///
+///   STROBES_TEST_MODEL=llama3.2:1b cargo test --test local_models_link -- --ignored
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs Ollama and a model"]
+async fn with_a_real_model() {
+    let Ok(model) = std::env::var("STROBES_TEST_MODEL") else { return };
+    let home = std::env::temp_dir().join(format!("local-real-{}", uuid::Uuid::new_v4()));
+    std::env::set_var("STROBES_AI_HOME", &home);
+    let server = Server::start().await;
+    let profile = Profile { base_url: server.base.clone(), org_id: "org".into(), master_key: "key".into(), ..Default::default() };
+    let api = ApiClient::new(profile.clone()).unwrap();
+    println!("{:?}", local_models::find().await);
+    let picked = local_models::pick(&api, &model).await.unwrap();
+    println!("{picked:?}");
+    assert!(picked.context >= local_models::LEAST_CONTEXT);
+    let serving = local_models::Serving::start(profile);
+    serving.add(&model, picked);
+
+    let until_done = |id: &'static str| {
+        let server = &server;
+        async move {
+            let (mut text, mut last) = (String::new(), Value::Null);
+            while last["event"] != "end" && last["event"] != "error" {
+                last = tokio::time::timeout(Duration::from_secs(300), async { server.up.lock().await.recv().await.unwrap() }).await.expect("a word from it");
+                if last["id"] == id {
+                    text.push_str(last["data"].as_str().unwrap_or(""));
+                }
+            }
+            (last, text)
+        }
+    };
+    server.ask("a", &model, "Say hello in one word.", true).await;
+    let (last, text) = until_done("a").await;
+    assert_eq!(last["event"], "end", "{last}");
+    assert!(text.contains("\"content\":") && text.contains("\"total_tokens\":") && text.trim_end().ends_with("data: [DONE]"), "{text}");
+
+    let tool = json!({"type": "function", "function": {"name": "run", "description": "Run a shell command", "parameters": {"type": "object", "properties": {"command": {"type": "string"}}, "required": ["command"]}}});
+    let body = json!({"model": model, "stream": true, "temperature": 0, "seed": 1, "messages": [{"role": "user", "content": "Run the command 'whoami' with the tool."}], "tools": [tool]}).to_string();
+    server.send(json!({"type": "request", "id": "b", "body": body})).await;
+    let (last, text) = until_done("b").await;
+    println!("{text}");
+    assert_eq!(last["event"], "end", "{last}");
+    assert!(text.contains("\"name\":\"run\"") && text.contains("\"finish_reason\":\"tool_calls\""), "{text}");
+
+    // More than it can read is said, not cut.
+    let long = "word ".repeat(picked.context as usize + 5000);
+    server.ask("c", &model, &long, true).await;
+    let (last, _) = until_done("c").await;
+    assert_eq!(last["event"], "error");
+    assert!(last["message"].as_str().unwrap().starts_with("context_length_exceeded"), "{last}");
     let _ = std::fs::remove_dir_all(home);
 }
