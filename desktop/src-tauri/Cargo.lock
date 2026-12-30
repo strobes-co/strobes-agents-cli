@@ -5063,6 +5063,7 @@ dependencies = [
  "tokio-tungstenite 0.24.0",
  "url",
  "uuid",
+ "windows-sys 0.61.2",
  "zip",
 ]
 

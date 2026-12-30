@@ -265,8 +265,56 @@ fn is_alive(_pid: u32) -> bool {
     false
 }
 
+/// A command and all it started. Without this what is left of one that ended can't
+/// be found: Windows doesn't say who started a program once that is gone.
+#[cfg(windows)]
+mod group {
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows_sys::Win32::System::JobObjects::{AssignProcessToJobObject, CreateJobObjectW, TerminateJobObject};
+
+    static ALL: Mutex<Option<HashMap<u32, isize>>> = Mutex::new(None);
+
+    pub fn hold(pid: u32, process: std::os::windows::io::RawHandle) {
+        // SAFETY: the process handle is the child's, open while it is borrowed here;
+        // the job's is closed once, in `forget`, or right here.
+        unsafe {
+            let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+            if job.is_null() {
+                return;
+            }
+            if AssignProcessToJobObject(job, process as HANDLE) == 0 {
+                CloseHandle(job);
+                return;
+            }
+            ALL.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_default().insert(pid, job as isize);
+        }
+    }
+
+    pub fn end(pid: u32) -> bool {
+        let all = ALL.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(job) = all.as_ref().and_then(|a| a.get(&pid)) else { return false };
+        // SAFETY: open, as `forget` takes it out under the same lock.
+        unsafe { TerminateJobObject(*job as HANDLE, 1) != 0 }
+    }
+
+    /// Lets go of it; what still runs goes on.
+    pub fn forget(pid: u32) {
+        let job = ALL.lock().unwrap_or_else(|e| e.into_inner()).as_mut().and_then(|a| a.remove(&pid));
+        if let Some(job) = job {
+            // SAFETY: taken out, so nobody uses it any more.
+            unsafe { CloseHandle(job as HANDLE) };
+        }
+    }
+}
+
 #[cfg(not(unix))]
 fn end_group(pid: u32, _hard: bool) {
+    #[cfg(windows)]
+    if group::end(pid) {
+        return;
+    }
     let mut end = std::process::Command::new("taskkill");
     #[cfg(windows)]
     std::os::windows::process::CommandExt::creation_flags(&mut end, 0x0800_0000);
@@ -292,6 +340,15 @@ pub fn tail(id: u32, n: usize) -> Vec<String> {
     lines[lines.len().saturating_sub(n)..].to_vec()
 }
 
+/// It is over: nothing is left to steer.
+fn forget(id: u32, _pid: Option<u32>) {
+    reg().lock().unwrap().ctl.remove(&id);
+    #[cfg(windows)]
+    if let Some(pid) = _pid {
+        group::forget(pid);
+    }
+}
+
 fn update(id: u32, f: impl FnOnce(&mut JobInfo)) {
     if let Some(j) = reg().lock().unwrap().jobs.iter_mut().find(|j| j.id == id) {
         f(j);
@@ -315,6 +372,10 @@ fn kill_group(pid: Option<u32>) {
     }
     #[cfg(not(unix))]
     if let Some(pid) = pid {
+        #[cfg(windows)]
+        if group::end(pid) {
+            return;
+        }
         std::thread::spawn(move || end_group(pid, true));
     }
 }
@@ -364,6 +425,10 @@ pub async fn run_streaming(mut cmd: Command, ctx: Option<RunCtx>, sandbox: &Path
         Err(e) => return RunOutput { output: String::new(), exit_code: None, error: Some(format!("spawn failed: {e}")) },
     };
     let pid = child.id();
+    #[cfg(windows)]
+    if let (Some(pid), Some(process)) = (pid, child.raw_handle()) {
+        group::hold(pid, process);
+    }
     let (detach_tx, mut detach_rx) = oneshot::channel::<()>();
     let (kill_tx, mut kill_rx) = oneshot::channel::<()>();
     let label = ctx.as_ref().map(|c| c.label.clone()).unwrap_or_default();
@@ -442,7 +507,7 @@ pub async fn run_streaming(mut cmd: Command, ctx: Option<RunCtx>, sandbox: &Path
     loop {
         if let (Some((exit, _)), false) = (ended, streams_open) {
             update(id, |j| { j.finished = Some(Instant::now()); j.exit = exit; });
-            reg().lock().unwrap().ctl.remove(&id);
+            forget(id, pid);
             return RunOutput { output: buf.trim_end().to_string(), exit_code: exit, error: None };
         }
         // Why it is killed, or None for one that goes on in the background.
@@ -477,7 +542,7 @@ pub async fn run_streaming(mut cmd: Command, ctx: Option<RunCtx>, sandbox: &Path
                     buf.push('\n');
                 }
                 update(id, |j| { j.finished = Some(Instant::now()); j.exit = exit; j.stopped = true; });
-                reg().lock().unwrap().ctl.remove(&id);
+                forget(id, pid);
                 let mut out = buf.trim_end().to_string();
                 out.push('\n');
                 out.push_str(why);
@@ -514,7 +579,7 @@ pub async fn run_streaming(mut cmd: Command, ctx: Option<RunCtx>, sandbox: &Path
                             status = child.wait(), if !streams_open => {
                                 let exit = status.ok().and_then(|s| s.code());
                                 update(id, |j| { j.finished = Some(Instant::now()); j.exit = exit; });
-                                reg().lock().unwrap().ctl.remove(&id);
+                                forget(id, pid);
                                 if let Some(s) = &sink { s(JobEvent::Done { job: id, exit, command: command.clone() }); }
                                 break;
                             }
@@ -525,7 +590,7 @@ pub async fn run_streaming(mut cmd: Command, ctx: Option<RunCtx>, sandbox: &Path
                                     let _ = f.write_all(b"[stopped by the user]\n").await;
                                 }
                                 update(id, |j| { j.finished = Some(Instant::now()); j.exit = exit; j.stopped = true; });
-                                reg().lock().unwrap().ctl.remove(&id);
+                                forget(id, pid);
                                 if let Some(s) = &sink { s(JobEvent::Done { job: id, exit, command: command.clone() }); }
                                 break;
                             }
@@ -591,6 +656,22 @@ mod tests {
     async fn any_bytes_are_output() {
         let r = run_streaming(sh("echo first; printf 'caf\\351\\n'; echo last"), Some(ctx(Default::default())), &std::env::temp_dir()).await;
         assert_eq!((r.exit_code, r.output.as_str()), (Some(0), "first\ncaf\u{fffd}\nlast"));
+    }
+
+    /// Also when only what it left in the background still runs.
+    #[tokio::test]
+    async fn stopping_ends_what_a_finished_command_left() {
+        let marker = std::env::temp_dir().join(format!("left-{}", std::process::id()));
+        let c = RunCtx { call_id: "left".into(), label: "left".into(), ..ctx(Default::default()) };
+        let cmd = format!("(sleep 4; echo x > '{}') & echo up", marker.display().to_string().replace('\\', "/"));
+        let r = tokio::time::timeout(Duration::from_secs(20), run_streaming(sh(&cmd), Some(c), &std::env::temp_dir())).await.unwrap();
+        assert!(r.output.starts_with("up"), "{}", r.output);
+        let job = list().into_iter().find(|j| j.command == "left").unwrap();
+        assert!(job.running() && job.background, "{job:?}");
+        assert!(kill(job.id));
+        tokio::time::sleep(Duration::from_secs(6)).await;
+        assert!(!marker.exists(), "it went on");
+        assert!(!list().into_iter().find(|j| j.command == "left").unwrap().running());
     }
 
     #[cfg(unix)]

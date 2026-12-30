@@ -4,6 +4,7 @@ import { Checkmark, CheckmarkOutline, ChevronDown, ChevronLeft, ChevronRight, Ci
 import { AnimatePresence, motion } from 'motion/react';
 import React, { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import Boundary from './boundary';
 import { STATE_LABEL, type TaskState } from '../model/tasks';
 import { fade, fold, move, pop } from './motion';
 
@@ -448,7 +449,8 @@ export const Dialog: React.FC<{
                         transition={move}
                     >
                         {!hideTitle && <h2>{title}</h2>}
-                        {children}
+                        {/* What goes wrong in it leaves the window behind it alone. */}
+                        <Boundary of={title}>{children}</Boundary>
                     </motion.div>
                 </motion.div>
             )}
