@@ -33,6 +33,9 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo build
+      # Sockets and folders behave differently here.
+      - run: cargo test --lib local_models
+      - run: cargo test --test local_models_link
 
   desktop:
     name: Desktop app (tests)

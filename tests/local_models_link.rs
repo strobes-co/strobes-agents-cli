@@ -1,0 +1,346 @@
+//! Models on this computer, from the server's request to its answer: the real
+//! connection between a stand-in Strobes server, a stand-in Ollama and a stand-in
+//! LM Studio. What it does must be the same on every system.
+
+use futures_util::{SinkExt, StreamExt};
+use serde_json::{json, Value};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use strobes_core::{api::ApiClient, config::Profile, local_models};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::{mpsc, Mutex as Later};
+use tokio_tungstenite::tungstenite::Message;
+
+/// One request over HTTP: its first line and its body.
+async fn asked(s: &mut TcpStream) -> (String, String) {
+    let mut all = Vec::new();
+    let mut piece = [0u8; 8192];
+    loop {
+        let n = s.read(&mut piece).await.unwrap_or(0);
+        all.extend(&piece[..n]);
+        let text = String::from_utf8_lossy(&all).into_owned();
+        if let Some((head, body)) = text.split_once("\r\n\r\n") {
+            let length = head.lines().find_map(|l| l.to_lowercase().strip_prefix("content-length:").and_then(|v| v.trim().parse::<usize>().ok())).unwrap_or(0);
+            if body.len() >= length {
+                return (head.lines().next().unwrap_or("").to_string(), body.to_string());
+            }
+        }
+        if n == 0 {
+            return Default::default();
+        }
+    }
+}
+
+async fn answer(s: &mut TcpStream, status: u16, body: &str) {
+    let _ = s.write_all(format!("HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).await;
+}
+
+type Log = Arc<Mutex<Vec<Value>>>;
+
+/// Speaks as Ollama does, in pieces that end anywhere.
+async fn ollama(asks: Log) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        while let Ok((mut s, _)) = listener.accept().await {
+            let asks = asks.clone();
+            tokio::spawn(async move {
+                let (line, body) = asked(&mut s).await;
+                let body: Value = serde_json::from_str(&body).unwrap_or_default();
+                let path = line.split(' ').nth(1).unwrap_or("");
+                match path {
+                    "/api/tags" => {
+                        let list = json!({"models": [
+                            {"name": "good:latest", "size": 1000, "capabilities": ["completion", "tools", "thinking"]},
+                            {"name": "small:latest", "size": 1000},
+                            {"name": "far:cloud", "size": 1, "remote_host": "https://elsewhere"},
+                            {"name": "embed:latest", "capabilities": ["embedding"]}]});
+                        answer(&mut s, 200, &list.to_string()).await;
+                    }
+                    "/api/show" => {
+                        let window = if body["model"] == "small:latest" { 8192 } else { 131_072 };
+                        answer(&mut s, 200, &json!({"model_info": {"x.context_length": window}, "capabilities": if body["model"] == "embed:latest" { json!(["embedding"]) } else { json!(["completion", "tools", "thinking"]) }}).to_string()).await;
+                    }
+                    // Too much of it would be slow with the largest window.
+                    "/api/generate" => {
+                        asks.lock().unwrap().push(json!({"loaded": body["options"]["num_ctx"]}));
+                        answer(&mut s, 200, "{}").await;
+                    }
+                    "/api/ps" => {
+                        let last = asks.lock().unwrap().iter().rev().find_map(|a| a["loaded"].as_u64()).unwrap_or(0);
+                        let fast = if last > 100_000 { 500 } else { 1000 };
+                        answer(&mut s, 200, &json!({"models": [{"name": "good:latest", "size": 1000, "size_vram": fast}]}).to_string()).await;
+                    }
+                    "/api/version" => answer(&mut s, 200, "{}").await,
+                    "/api/chat" => {
+                        asks.lock().unwrap().push(body.clone());
+                        let said = body["messages"][0]["content"].as_str().unwrap_or("").to_string();
+                        if said == "too long" {
+                            return answer(&mut s, 400, r#"{"error":"request (9 tokens) exceeds the available context size (8 tokens)"}"#).await;
+                        }
+                        let _ = s.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nConnection: close\r\n\r\n").await;
+                        if said == "forever" {
+                            loop {
+                                if s.write_all(b"{\"message\":{\"content\":\"a\"},\"done\":false}\n").await.is_err() {
+                                    asks.lock().unwrap().push(json!("left"));
+                                    return;
+                                }
+                                tokio::time::sleep(Duration::from_millis(30)).await;
+                            }
+                        }
+                        let lines = [json!({"message": {"content": "", "thinking": "hm"}, "done": false}), json!({"message": {"content": "héllo — 你好"}, "done": false}),
+                            json!({"message": {"content": "", "tool_calls": [{"function": {"name": "sh", "arguments": {"cmd": "ls"}}}]}, "done": false}),
+                            json!({"message": {"content": ""}, "done": true, "done_reason": "stop", "prompt_eval_count": 7, "eval_count": 3})];
+                        let whole: Vec<u8> = lines.iter().flat_map(|l| format!("{l}\n").into_bytes()).collect();
+                        let end = if said == "cut" { whole.len() / 2 } else { whole.len() };
+                        // Seven bytes at a time: inside letters and lines.
+                        for piece in whole[..end].chunks(7) {
+                            let _ = s.write_all(piece).await;
+                            let _ = s.flush().await;
+                            tokio::time::sleep(Duration::from_millis(1)).await;
+                        }
+                    }
+                    _ => answer(&mut s, 404, "{}").await,
+                }
+            });
+        }
+    });
+    base
+}
+
+async fn lm_studio(asks: Log) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        while let Ok((mut s, _)) = listener.accept().await {
+            let asks = asks.clone();
+            tokio::spawn(async move {
+                let (line, body) = asked(&mut s).await;
+                let body: Value = serde_json::from_str(&body).unwrap_or_default();
+                match line.split(' ').nth(1).unwrap_or("") {
+                    "/api/v0/models" => answer(&mut s, 200, &json!({"data": [
+                        {"id": "studio", "type": "llm", "max_context_length": 200_000, "loaded_context_length": 70_000, "capabilities": ["tool_use"]},
+                        {"id": "plain", "type": "llm", "max_context_length": 200_000, "capabilities": []},
+                        {"id": "vectors", "type": "embeddings", "max_context_length": 512}]}).to_string()).await,
+                    "/v1/chat/completions" => {
+                        asks.lock().unwrap().push(body.clone());
+                        if body["stream"] != true {
+                            return answer(&mut s, 200, r#"{"choices":[{"message":{"content":"whole"}}]}"#).await;
+                        }
+                        let _ = s.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n").await;
+                        for piece in "data: {\"choices\":[{\"delta\":{\"content\":\"é你\"}}]}\n\ndata: [DONE]\n\n".as_bytes().chunks(5) {
+                            let _ = s.write_all(piece).await;
+                            let _ = s.flush().await;
+                            tokio::time::sleep(Duration::from_millis(1)).await;
+                        }
+                    }
+                    _ => answer(&mut s, 404, "{}").await,
+                }
+            });
+        }
+    });
+    base
+}
+
+struct Server {
+    base: String,
+    /// What was picked, as the server got it.
+    picked: Log,
+    /// To the computer, by the connection there is now.
+    down: Arc<Mutex<Option<mpsc::UnboundedSender<Message>>>>,
+    up: Later<mpsc::UnboundedReceiver<Value>>,
+}
+
+impl Server {
+    async fn start() -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let (picked, down): (Log, _) = (Log::default(), Arc::new(Mutex::new(None)));
+        let (tx, up) = mpsc::unbounded_channel();
+        let (rows, to) = (picked.clone(), down.clone());
+        tokio::spawn(async move {
+            while let Ok((mut s, _)) = listener.accept().await {
+                let (rows, to, tx) = (rows.clone(), to.clone(), tx.clone());
+                tokio::spawn(async move {
+                    let mut head = [0u8; 2048];
+                    let n = s.peek(&mut head).await.unwrap_or(0);
+                    let first = String::from_utf8_lossy(&head[..n]).lines().next().unwrap_or("").to_string();
+                    if first.contains("/ws/") {
+                        assert!(first.contains("/ws/org/local-models/") && first.contains("api_key=key"), "{first}");
+                        let (mut write, mut read) = tokio_tungstenite::accept_async(s).await.unwrap().split();
+                        let (d, mut out) = mpsc::unbounded_channel::<Message>();
+                        *to.lock().unwrap() = Some(d);
+                        loop {
+                            tokio::select! {
+                                m = out.recv() => match m {
+                                    Some(Message::Close(_)) | None => return,
+                                    Some(m) => { let _ = write.send(m).await; }
+                                },
+                                m = read.next() => match m {
+                                    Some(Ok(Message::Text(t))) => { let _ = tx.send(serde_json::from_str(&t).unwrap()); }
+                                    Some(Ok(_)) => {}
+                                    _ => return,
+                                },
+                            }
+                        }
+                    }
+                    let (line, body) = asked(&mut s).await;
+                    let list = |rows: &Log| json!({"models": *rows.lock().unwrap()}).to_string();
+                    if line.starts_with("POST") {
+                        let b: Value = serde_json::from_str(&body).unwrap();
+                        let id = if b["model"] == "studio" { 1001 } else { 1000 };
+                        let row = json!({"id": id, "model": b["model"], "device": b["device"], "context_length": b["context_length"]});
+                        rows.lock().unwrap().push(row.clone());
+                        answer(&mut s, 200, &row.to_string()).await;
+                    } else {
+                        answer(&mut s, 200, &list(&rows)).await;
+                    }
+                });
+            }
+        });
+        Self { base, picked, down, up: Later::new(up) }
+    }
+
+    async fn send(&self, frame: Value) {
+        for _ in 0..200 {
+            if let Some(d) = self.down.lock().unwrap().as_ref().filter(|d| !d.is_closed()) {
+                d.send(Message::Text(frame.to_string())).unwrap();
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("the computer didn't connect");
+    }
+
+    async fn ask(&self, id: &str, model: &str, said: &str, stream: bool) {
+        let body = json!({"model": model, "stream": stream, "think": true, "messages": [{"role": "user", "content": said}]}).to_string();
+        self.send(json!({"type": "request", "id": id, "body": body})).await;
+    }
+
+    /// The frames of an answer to its end, and that none is missing.
+    async fn answer(&self, id: &str) -> (Vec<Value>, String) {
+        let (mut frames, mut text) = (Vec::new(), String::new());
+        loop {
+            let f = tokio::time::timeout(Duration::from_secs(20), self.up.lock().await.recv()).await.expect("an answer").unwrap();
+            if f["id"] != id || f["event"] == "wait" {
+                continue;
+            }
+            assert_eq!(f["seq"].as_u64(), Some(frames.len() as u64), "{f}");
+            text.push_str(f["data"].as_str().unwrap_or(""));
+            let is_last = f["event"] == "end" || f["event"] == "error";
+            frames.push(f);
+            if is_last {
+                return (frames, text);
+            }
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn from_a_request_to_its_answer() {
+    let home = std::env::temp_dir().join(format!("local-link-{}", uuid::Uuid::new_v4()));
+    std::env::set_var("STROBES_AI_HOME", &home);
+    let (asks, studio): (Log, Log) = Default::default();
+    std::env::set_var("OLLAMA_HOST", ollama(asks.clone()).await);
+    std::env::set_var("LMSTUDIO_HOST", lm_studio(studio.clone()).await);
+    let server = Server::start().await;
+    let profile = Profile { base_url: server.base.clone(), org_id: "org".into(), master_key: "key".into(), ..Default::default() };
+    let api = ApiClient::new(profile.clone()).unwrap();
+
+    // What there is, and why some can't be used. Those that run elsewhere aren't here.
+    let found = local_models::find().await;
+    let of = |n: &str| found.iter().find(|m| m.name == n).map(|m| m.problem.is_none());
+    assert_eq!((of("good:latest"), of("small:latest"), of("studio"), of("plain")), (Some(true), Some(false), Some(true), Some(false)), "{found:?}");
+    assert_eq!((of("far:cloud"), of("embed:latest"), of("vectors")), (None, None, None));
+    assert!(local_models::pick(&api, "small:latest").await.is_err());
+    assert!(local_models::pick(&api, "nothing").await.is_err());
+
+    let serving = local_models::Serving::start(profile);
+    assert!(serving.picked(&api).await.unwrap().is_empty());
+    let good = local_models::pick(&api, "good:latest").await.unwrap();
+    // The largest window was partly on the slow side; the next one fits.
+    assert_eq!((good.id, good.context), (1000, 98_304));
+    serving.add("good:latest", good);
+    let studio_pick = local_models::pick(&api, "studio").await.unwrap();
+    assert_eq!((studio_pick.id, studio_pick.context), (1001, 70_000));
+    serving.add("studio", studio_pick);
+    let rows = server.picked.lock().unwrap().clone();
+    assert!(uuid::Uuid::parse_str(rows[0]["device"].as_str().unwrap()).is_ok() && rows[0]["device"] == rows[1]["device"]);
+
+    // Ollama, as it is written.
+    server.ask("a", "good:latest", "hi", true).await;
+    let (frames, text) = server.answer("a").await;
+    assert_eq!((&frames[0]["event"], &frames[0]["content_type"]), (&json!("start"), &json!("text/event-stream")));
+    for part in ["\"reasoning\":\"hm\"", "héllo — 你好", "\"arguments\":\"{\\\"cmd\\\":\\\"ls\\\"}\"", "\"finish_reason\":\"tool_calls\"", "\"total_tokens\":10", "data: [DONE]"] {
+        assert!(text.contains(part), "{part} in {text}");
+    }
+    let last = asks.lock().unwrap().last().unwrap().clone();
+    assert_eq!((&last["options"]["num_ctx"], &last["truncate"], &last["think"]), (&json!(98_304), &json!(false), &json!(true)));
+
+    // All at once.
+    server.ask("b", "good:latest", "hi", false).await;
+    let (frames, text) = server.answer("b").await;
+    assert_eq!(frames[0]["content_type"], "application/json");
+    let whole: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!((&whole["choices"][0]["message"]["content"], &whole["usage"]["total_tokens"]), (&json!("héllo — 你好"), &json!(10)));
+
+    // What goes wrong is said, and half an answer is never taken for one.
+    server.ask("c", "good:latest", "too long", true).await;
+    let (frames, _) = server.answer("c").await;
+    assert_eq!((frames.len(), &frames[0]["status"]), (1, &json!(400)));
+    assert!(frames[0]["message"].as_str().unwrap().starts_with("context_length_exceeded"));
+    server.ask("d", "good:latest", "cut", true).await;
+    assert_eq!(server.answer("d").await.0.last().unwrap()["event"], "error");
+    // Not picked, though it is there.
+    server.ask("e", "small:latest", "hi", true).await;
+    assert_eq!(server.answer("e").await.0[0]["status"], 403);
+
+    // LM Studio, whose letters may come in halves too.
+    server.ask("f", "studio", "hi", true).await;
+    let (_, text) = server.answer("f").await;
+    assert_eq!(text, "data: {\"choices\":[{\"delta\":{\"content\":\"é你\"}}]}\n\ndata: [DONE]\n\n");
+    server.ask("g", "studio", "hi", false).await;
+    let (frames, text) = server.answer("g").await;
+    assert_eq!((&frames[0]["content_type"], text.contains("whole")), (&json!("application/json"), true));
+    assert!(studio.lock().unwrap().iter().all(|b| b["think"].is_null()));
+
+    // Stopped: the model is let go.
+    server.ask("h", "good:latest", "forever", true).await;
+    while server.up.lock().await.recv().await.unwrap()["event"] != "data" {}
+    server.send(json!({"type": "cancel", "id": "h"})).await;
+    for n in 0.. {
+        if asks.lock().unwrap().iter().any(|a| a == "left") {
+            break;
+        }
+        assert!(n < 200, "the model goes on");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    // The connection breaks: another one is made, and it goes on there.
+    server.ask("i", "good:latest", "forever", true).await;
+    while server.up.lock().await.recv().await.unwrap()["id"] != "i" {}
+    server.down.lock().unwrap().take().unwrap().send(Message::Close(None)).unwrap();
+    // Asked for something begun that it knows, it goes on; else it says so.
+    server.send(json!({"type": "request", "id": "i", "body": "{}", "begun": true})).await;
+    server.send(json!({"type": "request", "id": "j", "body": "{}", "begun": true})).await;
+    let (mut goes_on, mut is_gone) = (false, false);
+    while !(goes_on && is_gone) {
+        let f = tokio::time::timeout(Duration::from_secs(20), async { server.up.lock().await.recv().await.unwrap() }).await.unwrap();
+        goes_on |= f["id"] == "i" && f["event"] == "data";
+        is_gone |= f["id"] == "j" && f["event"] == "gone";
+        assert!(!(f["id"] == "i" && f["event"] == "gone"));
+    }
+
+    // Signed out: nothing answers any more.
+    drop(serving);
+    let left = asks.lock().unwrap().iter().filter(|a| *a == "left").count();
+    for n in 0.. {
+        if asks.lock().unwrap().iter().filter(|a| *a == "left").count() > left {
+            break;
+        }
+        assert!(n < 200, "it still answers after signing out");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let _ = std::fs::remove_dir_all(home);
+}
