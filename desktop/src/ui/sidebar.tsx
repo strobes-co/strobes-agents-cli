@@ -19,7 +19,7 @@ const SHOWN_WORKSPACES = 8;
 const MOST_WORKSPACES = 60;
 const SHOWN_TASKS = 7;
 
-export type SidePage = 'home' | 'tasks' | 'findings' | 'assets' | LibraryPage;
+export type SidePage = 'home' | 'findings' | 'assets' | LibraryPage;
 
 interface SidebarProps {
     session: Session;

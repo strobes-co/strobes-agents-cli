@@ -1018,14 +1018,3 @@ body:has(.palette) #root { filter: blur(12px); }
 .running__bar { grid-column: 1 / -1; height: 4px; background: var(--line-2); }
 .running__bar i { display: block; height: 100%; background: var(--cds-border-interactive); transform-origin: left; }
 [dir='rtl'] .running__bar i { transform-origin: right; }
-
-/* ---- Tasks, as a page ---- */
-.tasks { display: flex; flex: 1; flex-direction: column; min-height: 0; container-type: inline-size; }
-.tasks__bar { display: flex; flex: none; flex-wrap: wrap; align-items: center; gap: 8px 16px; padding: 12px 16px; border-bottom: 1px solid var(--line); }
-.tasks__bar .search { flex: 1 1 200px; height: 32px; border: 0; }
-.tasks .line { display: flex; align-items: center; }
-.tasks .row { flex: 1; min-width: 0; height: 40px; }
-.tasks__state { flex: none; width: 88px; }
-.tasks__age { flex: none; width: 40px; text-align: end; }
-.tasks__act { flex: none; width: 40px; }
-@container (max-width: 560px) { .tasks__state { display: none; } }

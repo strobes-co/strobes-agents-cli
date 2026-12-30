@@ -32,10 +32,9 @@ import { ToastProvider, useToasts } from './toasts';
 import { Loading } from './turns';
 import { withSuggestion } from '../model/tasks';
 import { forgetTranscripts } from './use-transcript';
-import Tasks, { LISTED } from './tasks';
 import { useAttached, useJobs, STARTED, useWorkspace } from './use-workspace';
 
-type Page = { kind: 'home' | 'tasks' | LibraryPage } | { kind: 'findings'; id: number | null } | { kind: 'assets'; id: number | null } | { kind: 'task'; id: string };
+type Page = { kind: 'home' | LibraryPage } | { kind: 'findings'; id: number | null } | { kind: 'assets'; id: number | null } | { kind: 'task'; id: string };
 
 type Draft = string | ((now: string) => string);
 
@@ -176,7 +175,6 @@ const WorkspaceView: React.FC<WorkspaceViewProps> = ({ workspace, onRenamed, pag
                                         shown={page.kind}
                                         tabs={[
                                             { id: 'home', label: 'Overview' },
-                                            { id: 'tasks', label: 'Tasks', count: data.threads.length < LISTED ? data.threads.length : `${LISTED}+` },
                                             { id: 'findings', label: 'Findings', count: data.findings.length },
                                             { id: 'assets', label: 'Assets', count: data.assets?.length },
                                             { id: 'paths', label: LIBRARY.paths.label },
@@ -187,9 +185,7 @@ const WorkspaceView: React.FC<WorkspaceViewProps> = ({ workspace, onRenamed, pag
                                         onPick={(id) => onPage(id === 'findings' || id === 'assets' ? { kind: id, id: null } : { kind: id } as Page)}
                                     />
                                 )}
-                                {page.kind === 'tasks' ? (
-                                    <Tasks workspaceId={workspace.id} data={data} attached={attached} onOpen={open} onNew={() => { onPage({ kind: 'home' }); window.setTimeout(() => document.querySelector<HTMLElement>('.composer textarea')?.focus(), 250); }} />
-                                ) : page.kind === 'findings' ? (
+                                {page.kind === 'findings' ? (
                                     <Findings workspaceId={workspace.id} findings={data.findings} loaded={data.findingsLoaded} selected={page.id} onSelect={(id) => onPage({ kind: 'findings', id })} onAsset={toAsset} />
                                 ) : page.kind === 'assets' ? (
                                     <Assets

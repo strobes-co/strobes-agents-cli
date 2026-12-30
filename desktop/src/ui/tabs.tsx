@@ -8,7 +8,7 @@ import { move } from './motion';
 export interface Tab<T extends string> {
     id: T;
     label: string;
-    count?: number | string;
+    count?: number;
 }
 
 export const Tabs = <T extends string>({ label, tabs, shown, onPick }: { label: string; tabs: Tab<T>[]; shown: T; onPick: (id: T) => void }) => {
