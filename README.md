@@ -560,6 +560,11 @@ LM Studio on this computer are in the list too (`-m gemma4`): agents then run on
 for no credits, while the client or the desktop app is open here. They can only be
 added from those two, and only you can use yours.
 
+Another server with OpenAI's API, such as vLLM or llama.cpp, is added by address:
+`strobes models add http://localhost:8000/v1`, or "Add a model server" in the app's
+model menu. It asks for an API key, which stays in a private file on this computer.
+`strobes models` lists what there is, and `strobes models remove <name>` takes one out.
+
 ### Credits & tokens
 
 The line above the prompt shows elapsed time and tokens while the agent works;

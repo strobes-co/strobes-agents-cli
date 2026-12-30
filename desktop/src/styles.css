@@ -79,6 +79,11 @@ input, textarea { outline: 0; }
 ::placeholder { color: var(--cds-text-placeholder); opacity: 1; }
 button:focus-visible, a:focus-visible, [tabindex]:focus-visible { outline: 2px solid var(--cds-focus); outline-offset: -2px; }
 .dialog:focus-visible { outline: 0; }
+/* Without the system's own look, which is rounded and has its own text size. */
+select { appearance: none; -webkit-appearance: none; margin: 0; border-radius: 0; font: inherit; letter-spacing: inherit; }
+.field select, .phase__step select { padding: 0 40px 0 16px !important; text-overflow: ellipsis; background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M8 11 3 6l.7-.7L8 9.6l4.3-4.3.7.7z' fill='%238d8d8d'/%3E%3C/svg%3E") !important; background-repeat: no-repeat !important; background-position: right 12px center !important; background-size: 16px !important; }
+input[type='number'] { appearance: textfield; -moz-appearance: textfield; }
+input[type='number']::-webkit-inner-spin-button, input[type='number']::-webkit-outer-spin-button { display: none; }
 ::selection { background: color-mix(in srgb, var(--blue) 40%, transparent); }
 .bubble, .said, .md, pre, .findings__one, .sign-in__code, .step__body, .ui, .file, .server__body code { -webkit-user-select: text; user-select: text; cursor: auto; }
 
@@ -438,6 +443,7 @@ kbd { margin-inline-start: 8px; color: var(--text-3); font: inherit; }
 .ui__callout--error { --c: var(--red); }
 .ui__callout--success { --c: var(--green); }
 .ui__checks small, .ui__path small { display: block; margin-top: 2px; color: var(--text-3); }
+.ui__checks li > svg { flex: none; margin-top: 2px; color: var(--text-3); }
 .ui__checks [data-status='pass'] > svg { color: var(--green); }
 .ui__checks [data-status='fail'] > svg { color: var(--red); }
 .ui__card { display: flex; flex-direction: column; gap: 8px; padding: 16px; background: var(--layer); }
@@ -742,7 +748,8 @@ button.cite:hover { background: var(--hover); border-color: var(--strong); }
 .usage dt { color: var(--text-2); }
 .usage dd { font-size: 20px; font-variant-numeric: tabular-nums; letter-spacing: 0; }
 
-.field select { height: 40px; padding: 0 12px; color: var(--text); background: var(--layer-2); border: 0; border-bottom: 1px solid var(--strong); }
+.field select { width: 100%; height: 40px; color: var(--text); background-color: var(--cds-field-02); border: 0; border-bottom: 1px solid var(--strong); outline: 2px solid transparent; outline-offset: -2px; }
+.field select:focus-visible { outline-color: var(--cds-focus); }
 .market { margin: 0; padding: 0; list-style: none; }
 .market > li { display: flex; align-items: flex-start; gap: 16px; padding: 16px; border-bottom: 1px solid var(--line-2); }
 .market__logo { flex: none; color: var(--text); object-fit: contain; }
@@ -891,6 +898,7 @@ body:has(.palette) #root { filter: blur(12px); }
 
 .editor { display: grid; gap: 16px; margin-top: 16px; }
 .editor .btn { justify-self: start; }
+.editor .dialog__actions .btn { justify-self: stretch; }
 .editor__long { min-height: 320px; font-family: var(--mono); font-size: 12px; line-height: 1.6; }
 .editor__foot { position: sticky; bottom: -48px; display: flex; justify-content: flex-end; gap: 8px; margin-top: 8px; padding: 16px 0; background: var(--bg); border-top: 1px solid var(--line); }
 .dialog .editor__foot { position: static; background: none; }
@@ -909,7 +917,9 @@ body:has(.palette) #root { filter: blur(12px); }
 
 .dialog--tall { max-height: calc(100vh - 64px); overflow: hidden auto; }
 .dialog .setting p { max-width: none; }
-.settings__which { width: 240px; margin-bottom: 8px; }
+.settings__which { width: 240px; margin: 16px 0 8px; }
+/* The line over Save is enough. */
+.setting:has(+ .editor__foot) { border-bottom: 0; }
 
 .traffic { display: flex; flex: 1; flex-direction: column; min-height: 0; }
 .traffic__bar { display: flex; flex: none; align-items: center; gap: 12px; padding: 8px 8px 8px 16px; border-bottom: 1px solid var(--line); }
@@ -962,3 +972,7 @@ body:has(.palette) #root { filter: blur(12px); }
 .slash button[aria-selected='true'] { background: var(--hover); }
 .slash strong { flex: none; font-weight: 600; }
 .slash span { min-width: 0; overflow: hidden; color: var(--text-3); text-overflow: ellipsis; white-space: nowrap; }
+
+.servers { margin-top: 8px; }
+.servers li { display: flex; align-items: center; gap: 8px; min-height: 32px; }
+.servers span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

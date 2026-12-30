@@ -14,7 +14,7 @@ mod picker;
 mod remote_wf_tui;
 
 // Shared with the desktop app; `crate::api` & co. keep working through these.
-use strobes_core::{api, auth, browser, cache, config, hooks, jobs, local, local_models, mcp, pack, project, pulse, wsync};
+use strobes_core::{api, auth, browser, cache, config, hooks, jobs, local, local_models, mcp, model_servers, pack, project, pulse, wsync};
 
 use anyhow::{anyhow, Context, Result};
 use clap::{Args, Parser, Subcommand};
@@ -241,6 +241,23 @@ enum McpAction {
 }
 
 #[derive(Subcommand)]
+enum ModelsCmd {
+    /// Add a model server that speaks OpenAI's API (vLLM, llama.cpp, …). Asks for
+    /// its API key, or takes it from STROBES_MODEL_API_KEY.
+    Add {
+        /// Such as http://localhost:8000/v1
+        url: String,
+        /// The model there; needed if it has several.
+        name: Option<String>,
+        /// Tokens it reads at once, if the server doesn't say.
+        #[arg(long, value_name = "TOKENS")]
+        context: Option<u64>,
+    },
+    /// Remove a model server, as `strobes models` names it.
+    Remove { name: String },
+}
+
+#[derive(Subcommand)]
 enum Cmd {
     /// Interactive chat TUI (default).
     Chat {
@@ -257,6 +274,11 @@ enum Cmd {
         /// Force the thread picker / create a new thread instead of resuming.
         #[arg(long)]
         new: bool,
+    },
+    /// Models on this computer for agents to run on, and your own model servers.
+    Models {
+        #[command(subcommand)]
+        action: Option<ModelsCmd>,
     },
     /// Sign in through the browser (or `--key` to paste a MasterKey).
     Login {
@@ -1266,6 +1288,7 @@ async fn run() -> Result<()> {
         }
         Cmd::Pull { workspace, dir } => cmd_pull(&mut cfg, &profile, workspace, dir).await,
         Cmd::Push { files, workspace, dir } => cmd_push(&cfg, &profile, files, workspace, dir).await,
+        Cmd::Models { action } => cmd_models(action).await,
         Cmd::Chat { thread, workspace, model, reasoning, new } => {
             let reasoning = reasoning;
             // Enter the alternate screen ONCE for the whole interactive flow
@@ -7690,6 +7713,84 @@ fn describe(ev: &pulse::AppEvent) -> String {
 
 fn trunc(s: &str, n: usize) -> String {
     if s.chars().count() > n { format!("{}…", s.chars().take(n).collect::<String>()) } else { s.to_string() }
+}
+
+/// A secret from the keyboard, not shown.
+fn prompt_hidden(label: &str) -> Result<String> {
+    use crossterm::event::{read, Event, KeyCode, KeyEventKind, KeyModifiers};
+    use std::io::{IsTerminal, Write};
+    let mut said = String::new();
+    if !std::io::stdin().is_terminal() {
+        std::io::stdin().read_line(&mut said)?;
+        return Ok(said.trim().into());
+    }
+    eprint!("{label}: ");
+    std::io::stderr().flush()?;
+    crossterm::terminal::enable_raw_mode()?;
+    let done = loop {
+        match read() {
+            Ok(Event::Key(k)) if k.kind != KeyEventKind::Release => match k.code {
+                KeyCode::Enter => break Ok(()),
+                KeyCode::Char('c' | 'd') if k.modifiers.contains(KeyModifiers::CONTROL) => break Err(anyhow!("cancelled")),
+                KeyCode::Char(c) => said.push(c),
+                KeyCode::Backspace => { said.pop(); }
+                _ => {}
+            },
+            Ok(Event::Paste(t)) => said.push_str(&t),
+            Ok(_) => {}
+            Err(e) => break Err(e.into()),
+        }
+    };
+    crossterm::terminal::disable_raw_mode()?;
+    eprintln!();
+    done.map(|_| said.trim().to_string())
+}
+
+async fn cmd_models(action: Option<ModelsCmd>) -> Result<()> {
+    match action {
+        None => {
+            let all = local_models::find().await;
+            if all.is_empty() {
+                println!("No models here. Start Ollama or LM Studio, or add a server: strobes models add http://localhost:8000/v1");
+            }
+            for m in all {
+                let from = match m.runner {
+                    local_models::Runner::Ollama => "Ollama",
+                    local_models::Runner::LmStudio => "LM Studio",
+                    local_models::Runner::Server => "your server",
+                };
+                println!("{}  ({from}){}", m.name, m.problem.map(|p| format!("  {p}")).unwrap_or_default());
+            }
+        }
+        Some(ModelsCmd::Add { url, name, context }) => {
+            let key = match std::env::var("STROBES_MODEL_API_KEY") {
+                Ok(k) => k,
+                Err(_) => prompt_hidden("API key (Enter if it needs none)")?,
+            };
+            let name = match name {
+                Some(n) => n,
+                None => {
+                    let looked = model_servers::look(&url, &key).await?;
+                    match looked.models.as_slice() {
+                        [one] => one.model.clone(),
+                        _ if looked.is.is_some() => String::new(),
+                        [] => return Err(anyhow!("the server doesn't list its models: give the model's name after the address")),
+                        many => return Err(anyhow!("which one? Give its name after the address:\n  {}", many.iter().map(|m| m.model.as_str()).collect::<Vec<_>>().join("\n  "))),
+                    }
+                }
+            };
+            eprintln!("trying it…");
+            match model_servers::add(&url, &key, &name, context).await? {
+                Some(name) => println!("Added {name}. Pick it with /model in a chat, or: strobes -m \"{name}\""),
+                None => println!("The key is saved. Its models are listed by /model and `strobes models`."),
+            }
+        }
+        Some(ModelsCmd::Remove { name }) => {
+            model_servers::remove(&name)?;
+            println!("Removed {name}.");
+        }
+    }
+    Ok(())
 }
 
 /// Read one line from stdin, showing the current value (redacted if secret) as

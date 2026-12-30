@@ -10,7 +10,7 @@ use strobes_core::api::ApiClient;
 use strobes_core::auth::{DeviceLogin, Poll};
 use strobes_core::config::{Config, Profile};
 use strobes_core::pulse::{self, ConnectOptions, PulseHandle};
-use strobes_core::{local_models, jobs, pack, wsync};
+use strobes_core::{local_models, model_servers, jobs, pack, wsync};
 use tokio::sync::mpsc;
 
 use crate::chats::{Chats, Sink, Target};
@@ -215,6 +215,11 @@ fn slim(mut e: Value) -> Option<Value> {
     Some(e)
 }
 
+fn old_server(e: anyhow::Error) -> String {
+    let e = text(e);
+    if e.contains("404") { "Your Strobes server needs an update before agents can use models on your computer.".into() } else { e }
+}
+
 fn is_evidence(id: &str) -> bool {
     id.strip_prefix("ev-").is_some_and(|hash| hash.len() == 12 && hash.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
 }
@@ -294,16 +299,38 @@ impl Backend {
             .collect();
         let mut gone: Vec<_> = picked.into_iter().collect();
         gone.sort_by(|a, b| a.0.cmp(&b.0));
-        all.extend(gone.into_iter().map(|(name, p)| json!({"name": name, "id": p.id, "runner": null, "problem": "Not running. Start Ollama or LM Studio to use it."})));
+        all.extend(gone.into_iter().map(|(name, p)| {
+            let was_added = name.ends_with(')');
+            let problem = if was_added { "You removed this server." } else { "Not running. Start Ollama or LM Studio to use it." };
+            json!({"name": name, "id": p.id, "runner": null, "problem": problem, "isRemoved": was_added})
+        }));
         Ok(all)
+    }
+
+    /// Those that were added, without their keys.
+    pub fn model_servers(&self) -> Vec<Value> {
+        model_servers::all().iter().map(|s| json!({"name": s.name(), "hasKey": !s.key.is_empty()})).collect()
+    }
+
+    pub async fn look_at_model_server(&self, url: &str, key: &str) -> Res<Value> {
+        // Said before the person fills in more.
+        let api = self.api()?;
+        self.serve_models()?.picked(&api).await.map_err(old_server)?;
+        model_servers::look(url, key).await.map(|l| json!(l)).map_err(text)
+    }
+
+    pub async fn add_model_server(&self, url: &str, key: &str, model: &str, context: Option<u64>) -> Res<Option<String>> {
+        model_servers::add(url, key, model, context).await.map_err(text)
+    }
+
+    pub fn remove_model_server(&self, name: &str) -> Res<Vec<Value>> {
+        model_servers::remove(name).map_err(text)?;
+        Ok(self.model_servers())
     }
 
     pub async fn use_local_model(&self, name: &str) -> Res<i64> {
         let (api, serving) = (self.api()?, self.serve_models()?);
-        let picked = local_models::pick(&api, name).await.map_err(|e| {
-            let e = text(e);
-            if e.contains("404") { "Your Strobes server needs an update before agents can use models on your computer.".into() } else { e }
-        })?;
+        let picked = local_models::pick(&api, name).await.map_err(old_server)?;
         serving.add(name, picked);
         Ok(picked.id)
     }
@@ -817,6 +844,8 @@ impl Backend {
     pub fn jobs(&self) -> Vec<Job> {
         jobs::list()
             .into_iter()
+            // Without a call it is the server's own setup, not an agent's.
+            .filter(|j| !j.call_id.is_empty())
             .map(|j| Job {
                 running: j.running(),
                 seconds: j.finished.unwrap_or_else(std::time::Instant::now).duration_since(j.started).as_secs(),

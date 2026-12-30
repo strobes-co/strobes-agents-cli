@@ -436,6 +436,27 @@ async fn use_local_model(app: App<'_>, name: String) -> Res<i64> {
     app.use_local_model(&name).await
 }
 
+#[tauri::command]
+fn model_servers(app: App<'_>) -> Vec<Value> {
+    app.model_servers()
+}
+
+#[tauri::command]
+async fn look_at_model_server(app: App<'_>, url: String, key: String) -> Res<Value> {
+    app.look_at_model_server(&url, &key).await
+}
+
+/// Gives the name to pick it by; none if its models are listed anyway.
+#[tauri::command]
+async fn add_model_server(app: App<'_>, url: String, key: String, model: String, context: Option<u64>) -> Res<Option<String>> {
+    app.add_model_server(&url, &key, &model, context).await
+}
+
+#[tauri::command]
+fn remove_model_server(app: App<'_>, name: String) -> Res<Vec<Value>> {
+    app.remove_model_server(&name)
+}
+
 /// See `library::Ask` for what there is.
 #[tauri::command]
 async fn library(app: App<'_>, ask: library::Ask) -> Res<Value> {
@@ -811,6 +832,10 @@ pub fn run() {
             library,
             local_models,
             use_local_model,
+            model_servers,
+            look_at_model_server,
+            add_model_server,
+            remove_model_server,
             history_page,
             proxy_status,
             proxy_start,

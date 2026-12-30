@@ -1,11 +1,11 @@
 /** What agents draw with render_ui: the same pieces as the web app's chat. */
 
-import { ArrowDownRight, ArrowUpRight, Checkmark, CheckmarkFilled, Close, ErrorFilled, InformationFilled, Subtract, WarningAltFilled } from '@carbon/icons-react';
+import { ArrowDownRight, ArrowUpRight, Checkmark, CheckmarkFilled, CircleDash, Close, ErrorFilled, InformationFilled, Subtract, WarningAltFilled } from '@carbon/icons-react';
 import { motion } from 'motion/react';
 import React, { createContext, useContext } from 'react';
 import { api } from '../api';
 import { CodeBlock } from './code';
-import { Button, Severity, Spinner } from './kit';
+import { Button, Severity } from './kit';
 import Md from './markdown';
 import { slide } from './motion';
 import { DataTable, words } from './value';
@@ -25,7 +25,7 @@ const str = (v: unknown): string => (typeof v === 'string' ? v : typeof v === 'n
 const list = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
 
 const CALLOUT = { info: InformationFilled, warning: WarningAltFilled, error: ErrorFilled, success: CheckmarkFilled };
-const CHECK: Record<string, React.ReactNode> = { pass: <Checkmark size={16} />, fail: <Close size={16} />, pending: <Spinner size={13} />, na: <Subtract size={16} /> };
+const CHECK: Record<string, React.ReactNode> = { pass: <Checkmark size={16} />, fail: <Close size={16} />, pending: <CircleDash size={16} />, na: <Subtract size={16} /> };
 /** Carbon's categorical palette for data. */
 const COLOURS = ['#8a3ffc', '#33b1ff', '#007d79', '#ff7eb6', '#fa4d56', '#6fdc8c', '#4589ff', '#d2a106'];
 

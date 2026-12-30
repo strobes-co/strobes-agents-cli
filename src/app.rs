@@ -3040,7 +3040,7 @@ impl App {
 
     /// /jobs: local commands (newest first) with status and log tail.
     pub fn open_jobs(&mut self) {
-        let jobs = crate::jobs::list();
+        let jobs = crate::jobs::list().into_iter().filter(|j| !j.call_id.is_empty()).collect::<Vec<_>>();
         if jobs.is_empty() {
             self.notice("no local commands yet — press ctrl+b while one runs to move it to the background");
             return;

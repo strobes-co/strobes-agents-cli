@@ -9,6 +9,7 @@ import { IconButton, Menu, Spinner, Switch, Tip } from './kit';
 import { move, pop } from './motion';
 import { ModelIcon } from './provider-icons';
 import { useSlash } from './slash';
+import { AddModelServer, MODELS_CHANGED } from './model-server';
 import { useToasts } from './toasts';
 
 const KEY = 'strobes.run-options';
@@ -19,6 +20,7 @@ const SAI = 46;
 /** The organization's own models are numbered from here. */
 const CUSTOM_FROM = 1000;
 const LOCAL_MS = 15_000;
+const ADD_SERVER = 'add a server';
 const plainName = (name: string) => name.replace(/:latest$/, '');
 const MAX_FILE = 25 * 1024 * 1024;
 
@@ -66,6 +68,7 @@ const Composer: React.FC<ComposerProps> = ({ workspaceId, text, onText, placehol
     const [local, setLocal] = useState<LocalModel[] | null>(null);
     /** Being loaded to see how much it can read here. */
     const [preparing, setPreparing] = useState('');
+    const [isAdding, setIsAdding] = useState(false);
     const [defaultId, setDefaultId] = useState<number | null>(null);
     const [files, setFiles] = useState<Attached[]>([]);
     const [isSending, setIsSending] = useState(false);
@@ -89,9 +92,11 @@ const Composer: React.FC<ComposerProps> = ({ workspaceId, text, onText, placehol
         look();
         const timer = window.setInterval(look, LOCAL_MS);
         window.addEventListener('focus', look);
+        window.addEventListener(MODELS_CHANGED, look);
         return () => {
             window.clearInterval(timer);
             window.removeEventListener('focus', look);
+            window.removeEventListener(MODELS_CHANGED, look);
         };
     }, []);
 
@@ -154,17 +159,21 @@ const Composer: React.FC<ComposerProps> = ({ workspaceId, text, onText, placehol
     const option = (m: Model) => ({ value: m.id, label: m.name, hint: m.id === defaultId ? 'Your organization’s default' : undefined, icon: <ModelIcon id={m.id} name={m.name} /> });
     const builtIn = models.filter((m) => m.id < CUSTOM_FROM).sort((a, b) => Number(b.id === SAI) - Number(a.id === SAI)).map(option);
     const custom = models.filter((m) => m.id >= CUSTOM_FROM).map(option);
-    const own = (local ?? []).map((m) => ({
+    const own = (local ?? []).filter((m) => !m.isRemoved || (m.id !== null && m.id === model)).map((m) => ({
         value: m.id ?? m.name, label: plainName(m.name), icon: <ModelIcon id={0} name={m.name} />, isOff: !!m.problem && (m.id === null || m.id !== model),
-        hint: m.problem ?? (m.runner === 'ollama' ? 'Ollama' : 'LM Studio'),
+        hint: m.problem ?? (m.runner === 'server' ? 'Your server' : m.runner === 'ollama' ? 'Ollama' : 'LM Studio'),
     }));
-    const pickLocal = async (picked: number | string) => {
+    const pickLocal = (picked: number | string) => {
+        if (picked === ADD_SERVER) return setIsAdding(true);
         const m = local?.find((x) => (x.id ?? x.name) === picked);
-        if (!m || preparing) return;
-        setPreparing(m.name);
+        return m && void useLocal(m.name);
+    };
+    const useLocal = async (name: string) => {
+        if (preparing) return;
+        setPreparing(name);
         try {
-            const id = await api.useLocalModel(m.name);
-            setLocal((all) => all?.map((x) => (x.name === m.name ? { ...x, id } : x)) ?? null);
+            const id = await api.useLocalModel(name);
+            setLocal(await api.localModels());
             setRun((now) => {
                 const next = { ...now, model: id };
                 localStorage.setItem(KEY, JSON.stringify(next));
@@ -182,6 +191,7 @@ const Composer: React.FC<ComposerProps> = ({ workspaceId, text, onText, placehol
     return (
         <div className="composer">
             {children}
+            <AddModelServer open={isAdding} onClose={() => setIsAdding(false)} onAdded={(name) => name && void useLocal(name)} />
             {slash.menu}
             <div
                 className={isOver ? 'composer__box composer__box--over' : 'composer__box'}
@@ -245,7 +255,7 @@ const Composer: React.FC<ComposerProps> = ({ workspaceId, text, onText, placehol
                         align="end"
                         trigger={preparing ? <><Spinner size={14} />Getting {plainName(preparing)} ready</> : <>{current && <ModelIcon id={current.id} name={current.name} size={14} />}{current?.name ?? (model === null ? 'Default model' : 'Your model')}{run.effort && <em>{EFFORT_LABEL[run.effort]}</em>}<ChevronDown size={16} /></>}
                         groups={[
-                            { label: 'On this computer', value: here?.id, options: own, onPick: (m: number | string) => void pickLocal(m) },
+                            { label: 'On this computer', value: here?.id, options: [...own, { value: ADD_SERVER, label: 'Add a model server', icon: <Add size={16} /> }], onPick: pickLocal },
                             { label: 'Models', value: current?.id, options: builtIn, onPick: pickModel },
                             { label: 'Your models', value: current?.id, options: custom, onPick: pickModel },
                         ]}

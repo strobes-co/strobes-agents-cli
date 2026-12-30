@@ -6,7 +6,7 @@ use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use strobes_core::{api::ApiClient, config::Profile, local_models};
+use strobes_core::{api::ApiClient, config::Profile, local_models, model_servers};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{mpsc, Mutex as Later};
@@ -165,6 +165,35 @@ async fn lm_studio(asks: Log) -> String {
     base
 }
 
+/// One that was added by address: nothing without its key, which it logs.
+async fn own_server(asks: Log) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        while let Ok((mut s, _)) = listener.accept().await {
+            let mut head = [0u8; 4096];
+            let n = s.peek(&mut head).await.unwrap_or(0);
+            let has_key = String::from_utf8_lossy(&head[..n]).to_lowercase().contains("authorization: bearer s3cret");
+            let (line, body) = asked(&mut s).await;
+            let body: Value = serde_json::from_str(&body).unwrap_or_default();
+            if !has_key {
+                answer(&mut s, 401, r#"{"error":{"message":"no"}}"#).await;
+                continue;
+            }
+            match line.split(' ').nth(1).unwrap_or("") {
+                "/v1/models" => answer(&mut s, 200, &json!({"data": [{"id": "org/big", "max_model_len": 100_000}, {"id": "org/small", "max_model_len": 4096}, {"id": "org/quiet"}, {"id": "org/no-tools", "max_model_len": 100_000}]}).to_string()).await,
+                "/v1/chat/completions" if body["model"] == "org/no-tools" => answer(&mut s, 400, r#"{"error":{"message":"auto tool choice requires --enable-auto-tool-choice"}}"#).await,
+                "/v1/chat/completions" => {
+                    asks.lock().unwrap().push(body);
+                    let _ = s.write_all("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {\"choices\":[{\"delta\":{\"content\":\"mine\"}}]}\n\ndata: [DONE]\n\n".as_bytes()).await;
+                }
+                _ => answer(&mut s, 404, "{}").await,
+            }
+        }
+    });
+    base
+}
+
 struct Server {
     base: String,
     /// What was picked, as the server got it.
@@ -211,7 +240,7 @@ impl Server {
                     let list = |rows: &Log| json!({"models": *rows.lock().unwrap()}).to_string();
                     if line.starts_with("POST") {
                         let b: Value = serde_json::from_str(&body).unwrap();
-                        let id = if b["model"] == "studio" { 1001 } else { 1000 };
+                        let id = if b["model"] == "studio" { 1001 } else if b["model"].as_str().unwrap().starts_with("org/") { 1002 } else { 1000 };
                         let row = json!({"id": id, "model": b["model"], "device": b["device"], "context_length": b["context_length"]});
                         rows.lock().unwrap().push(row.clone());
                         answer(&mut s, 200, &row.to_string()).await;
@@ -319,6 +348,40 @@ async fn from_a_request_to_its_answer() {
     // Not picked, though it is there.
     server.ask("e", "small:latest", "hi", true).await;
     assert_eq!(server.answer("e").await.0[0]["status"], 403);
+
+    // A server of one's own, with a key.
+    let own_asks = Log::default();
+    let own = own_server(own_asks.clone()).await;
+    let says = |r: anyhow::Result<Option<String>>| r.unwrap_err().to_string();
+    assert!(model_servers::look(&own, "").await.unwrap_err().to_string().contains("needs an API key"));
+    assert!(model_servers::look(&own, "wrong").await.unwrap_err().to_string().contains("refused this API key"));
+    let looked = model_servers::look(&own, " s3cret ").await.unwrap();
+    assert_eq!((looked.url.as_str(), looked.models.len(), looked.models[0].context), (format!("{own}/v1").as_str(), 4, Some(100_000)));
+    assert!(says(model_servers::add(&own, "s3cret", "org/small", Some(100_000)).await).contains("at least 65536"));
+    assert!(says(model_servers::add(&own, "s3cret", "org/quiet", None).await).contains("how much"));
+    assert!(says(model_servers::add(&own, "s3cret", "org/none", None).await).contains("has no model"));
+    assert!(says(model_servers::add(&own, "s3cret", "org/no-tools", None).await).contains("--enable-auto-tool-choice"));
+    assert!(says(model_servers::add("127.0.0.1:1", "", "m", None).await).contains("Is the server running"));
+    assert!(model_servers::all().is_empty());
+    let name = model_servers::add(&own, "s3cret", "org/big", None).await.unwrap().unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(std::fs::metadata(home.join("model-servers.json")).unwrap().permissions().mode() & 0o777, 0o600);
+    }
+    let mine = local_models::pick(&api, &name).await.unwrap();
+    assert_eq!((mine.id, mine.context), (1002, 100_000));
+    serving.add(&name, mine);
+    server.ask("own", &name, "hi", true).await;
+    assert!(server.answer("own").await.1.contains("mine"));
+    let last = own_asks.lock().unwrap().last().unwrap().clone();
+    assert!(last["model"] == "org/big" && last["think"].is_null());
+    // Neither the key nor the way there goes to the Strobes server.
+    let sent = server.picked.lock().unwrap().last().unwrap().to_string();
+    assert!(!sent.contains("s3cret") && !sent.contains("http"), "{sent}");
+    model_servers::remove(&name).unwrap();
+    server.ask("own2", &name, "hi", true).await;
+    assert!(server.answer("own2").await.0[0]["message"].as_str().unwrap().contains("was removed"));
 
     // LM Studio, whose letters may come in halves too.
     server.ask("f", "studio", "hi", true).await;

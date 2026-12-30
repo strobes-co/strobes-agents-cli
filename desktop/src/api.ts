@@ -135,9 +135,24 @@ export interface Model {
 export interface LocalModel {
     name: string;
     id: number | null;
-    runner: 'ollama' | 'lmstudio' | null;
+    runner: 'ollama' | 'lmstudio' | 'server' | null;
     /** Why agents can't run on it now. */
     problem: string | null;
+    /** A server that was added, and taken out again. */
+    isRemoved?: boolean;
+}
+
+/** A model server of the person's own; its key stays with the app's core. */
+export interface ModelServer {
+    name: string;
+    hasKey: boolean;
+}
+
+export interface LookedAt {
+    url: string;
+    models: { model: string; context: number | null }[];
+    /** Its models are listed without being added. */
+    is: 'Ollama' | 'LM Studio' | null;
 }
 
 /** A run that is going, anywhere in the organization. */
@@ -412,6 +427,10 @@ export const api = {
     credits: (ws: string) => list<Credits>('credits', ws),
     workflow: (ws: string) => list<Workflow | null>('workflow', ws),
     localModels: () => invoke<LocalModel[]>('local_models'),
+    modelServers: () => invoke<ModelServer[]>('model_servers'),
+    lookAtModelServer: (url: string, key: string) => invoke<LookedAt>('look_at_model_server', { url, key }),
+    addModelServer: (url: string, key: string, model: string, context: number | null) => invoke<string | null>('add_model_server', { url, key, model, context }),
+    removeModelServer: (name: string) => invoke<ModelServer[]>('remove_model_server', { name }),
     useLocalModel: (name: string) => invoke<number>('use_local_model', { name }),
     models: () => list<{ default_id: number | null; models: Model[] }>('models'),
     runs: () => list<{ runs: Run[] }>('runs').then((r) => r.runs),

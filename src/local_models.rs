@@ -1,4 +1,4 @@
-//! Models on this computer (Ollama, LM Studio), for agents to run on.
+//! Models on this computer (Ollama, LM Studio, or a server that was added), for agents to run on.
 //!
 //! The agents themselves run at the server. It can't reach this computer, so this
 //! keeps a connection open to it: requests to the model come down that, are asked
@@ -7,6 +7,7 @@
 
 use crate::api::ApiClient;
 use crate::config::{self, Profile};
+use crate::model_servers;
 use anyhow::{anyhow, bail, Context, Result};
 use futures_util::{SinkExt, StreamExt};
 use serde::Serialize;
@@ -29,6 +30,8 @@ const GATHER: Duration = Duration::from_millis(40);
 pub enum Runner {
     Ollama,
     LmStudio,
+    /// One that was added, see `model_servers`.
+    Server,
 }
 
 #[derive(Clone, Debug, Serialize, PartialEq)]
@@ -43,7 +46,7 @@ pub struct LocalModel {
     pub problem: Option<&'static str>,
 }
 
-fn ollama() -> String {
+pub(crate) fn ollama() -> String {
     // As Ollama's own programs read it: "0.0.0.0", "host:port" or a whole address.
     let set = std::env::var("OLLAMA_HOST").unwrap_or_default();
     let set = set.trim().trim_end_matches('/');
@@ -65,21 +68,32 @@ fn ollama() -> String {
     }
 }
 
-fn lm_studio() -> String {
+pub(crate) fn lm_studio() -> String {
     std::env::var("LMSTUDIO_HOST").ok().filter(|h| h.starts_with("http")).unwrap_or_else(|| "http://127.0.0.1:1234".into())
 }
 
-fn http() -> reqwest::Client {
+pub(crate) fn http() -> reqwest::Client {
     static HTTP: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
     // Never through a proxy: it is this computer.
     HTTP.get_or_init(|| reqwest::Client::builder().no_proxy().connect_timeout(Duration::from_secs(3)).build().unwrap_or_default()).clone()
 }
 
+/// To Ollama or LM Studio, with the key if one was given for it.
+fn post(url: String) -> reqwest::RequestBuilder {
+    keyed(http().post(&url), &url)
+}
+
+fn keyed(request: reqwest::RequestBuilder, url: &str) -> reqwest::RequestBuilder {
+    match model_servers::key_for(url) {
+        Some(key) => request.bearer_auth(key),
+        None => request,
+    }
+}
+
 async fn read(url: String, body: Option<Value>) -> Option<Value> {
-    let http = http();
     let request = match body {
-        Some(b) => http.post(url).json(&b),
-        None => http.get(url),
+        Some(b) => post(url).json(&b),
+        None => keyed(http().get(&url), &url),
     };
     let answer = request.timeout(Duration::from_secs(4)).send().await.ok()?;
     if !answer.status().is_success() {
@@ -98,7 +112,7 @@ async fn window(name: &str, most: u64) -> u64 {
     let tries: Vec<u64> = WINDOWS.into_iter().filter(|w| *w <= most).collect();
     for w in tries.iter().take(tries.len().saturating_sub(1)) {
         let load = json!({"model": name, "options": {"num_ctx": w}, "keep_alive": "30m"});
-        let loaded = http().post(format!("{base}/api/generate")).json(&load).timeout(Duration::from_secs(180)).send().await;
+        let loaded = post(format!("{base}/api/generate")).json(&load).timeout(Duration::from_secs(180)).send().await;
         if !loaded.is_ok_and(|r| r.status().is_success()) {
             continue;
         }
@@ -218,11 +232,11 @@ async fn studio_copy(name: &str, context: u64) -> Result<String> {
     }
     // There may not be room for both.
     for id in small {
-        let _ = http().post(format!("{base}/api/v1/models/unload")).json(&json!({"instance_id": id})).timeout(Duration::from_secs(30)).send().await;
+        let _ = post(format!("{base}/api/v1/models/unload")).json(&json!({"instance_id": id})).timeout(Duration::from_secs(30)).send().await;
     }
     // Gone again after half an hour without use.
     let load = json!({"model": name, "context_length": context, "ttl_seconds": 1800});
-    let got = http().post(format!("{base}/api/v1/models/load")).json(&load).timeout(Duration::from_secs(600)).send().await.context("LM Studio didn't load the model")?;
+    let got = post(format!("{base}/api/v1/models/load")).json(&load).timeout(Duration::from_secs(600)).send().await.context("LM Studio didn't load the model")?;
     let is_loaded = got.status().is_success();
     let text = got.text().await.unwrap_or_default();
     if !is_loaded {
@@ -247,9 +261,14 @@ async fn studio_window(name: &str, most: u64) -> Result<u64> {
     Err(why)
 }
 
+fn own(s: &model_servers::ModelServer) -> LocalModel {
+    LocalModel { name: s.name(), runner: Runner::Server, context: s.context, thinks: false, problem: judge(s.context, true) }
+}
+
 pub async fn find() -> Vec<LocalModel> {
     let (mut a, b) = tokio::join!(from_ollama(), from_lm_studio());
     a.extend(b);
+    a.extend(model_servers::all().iter().filter(|s| !s.model.is_empty()).map(own));
     a
 }
 
@@ -303,6 +322,7 @@ pub async fn pick(api: &ApiClient, name: &str) -> Result<Picked> {
     let context = match model.runner {
         Runner::Ollama => window(name, model.context).await,
         Runner::LmStudio => studio_window(name, model.context).await?,
+        Runner::Server => model.context,
     };
     let body = json!({"device": device(), "device_name": device_name(), "model": name, "context_length": context});
     let made = api.cli_json("POST", "/cli/local-models/", Some(body)).await?;
@@ -588,7 +608,24 @@ async fn respond(body: &str, picked: &HashMap<String, Picked>, answer: &mut Answ
     answer.wait("");
     // It may be off, or just starting.
     let mut told = false;
+    let server = model_servers::find(&name);
+    if let Some(s) = &server {
+        // Any answer will do; it may not list its models.
+        while http().get(format!("{}/models", s.url)).timeout(Duration::from_secs(10)).send().await.is_err() {
+            answer.wait(if told { "" } else { "Waiting for your model server. Start it to go on." });
+            told = true;
+            tokio::time::sleep(Duration::from_secs(5)).await;
+        }
+    }
     let model = loop {
+        if let Some(s) = &server {
+            break own(s);
+        }
+        // It was one that was added, and removed since.
+        if name.ends_with(')') {
+            answer.fail(404, &format!("{name} was removed on this computer. Pick another model."));
+            return Ok(());
+        }
         let all = find().await;
         if let Some(model) = all.iter().find(|m| m.name == name) {
             break model.clone();
@@ -603,21 +640,31 @@ async fn respond(body: &str, picked: &HashMap<String, Picked>, answer: &mut Answ
         tokio::time::sleep(Duration::from_secs(5)).await;
     };
     let is_stream = body["stream"] == true;
-    let (url, ask) = match model.runner {
-        Runner::Ollama => (format!("{}/api/chat", ollama()), to_ollama(&body, &model, picked.context)),
+    let ask = match model.runner {
+        Runner::Ollama => post(format!("{}/api/chat", ollama())).json(&to_ollama(&body, &model, picked.context)),
         Runner::LmStudio => {
             let copy = patiently(answer, studio_copy(&name, picked.context)).await?;
-            (format!("{}/v1/chat/completions", lm_studio()), for_lm_studio(&body, &copy, model.thinks))
+            post(format!("{}/v1/chat/completions", lm_studio())).json(&for_lm_studio(&body, &copy, model.thinks))
+        }
+        Runner::Server => {
+            let s = server.context("The model server was removed")?;
+            let ask = http().post(format!("{}/chat/completions", s.url)).json(&for_lm_studio(&body, &s.model, false));
+            if s.key.is_empty() { ask } else { ask.bearer_auth(s.key) }
         }
     };
-    let mut got = patiently(answer, http().post(url).json(&ask).send()).await.context("The model on your computer didn't answer")?;
+    let mut got = patiently(answer, ask.send()).await.context("The model on your computer didn't answer")?;
     if !got.status().is_success() {
         let status = got.status().as_u16();
         let text = got.text().await.unwrap_or_default();
+        // The server would take these for its own keys.
+        if matches!(status, 401 | 403) {
+            answer.fail(502, "Your model server refused the API key. Add it again with the right one.");
+            return Ok(());
+        }
         answer.fail(status, &reason(&text));
         return Ok(());
     }
-    if model.runner == Runner::LmStudio && !is_stream {
+    if model.runner != Runner::Ollama && !is_stream {
         let whole = patiently(answer, got.text()).await?;
         answer.put("start", json!({"content_type": "application/json"}));
         answer.put("data", json!({"data": whole}));
@@ -630,7 +677,7 @@ async fn respond(body: &str, picked: &HashMap<String, Picked>, answer: &mut Answ
     let (mut has_started, mut ready) = (false, String::new());
     let mut sent = tokio::time::Instant::now();
     while let Some(piece) = patiently(answer, got.chunk()).await.context("The model on your computer stopped")? {
-        if model.runner == Runner::LmStudio {
+        if model.runner != Runner::Ollama {
             // Bytes may end inside a letter; whole lines don't.
             lines.extend_from_slice(&piece);
             if let Some(n) = lines.iter().rposition(|b| *b == b'\n') {
@@ -669,7 +716,7 @@ async fn respond(body: &str, picked: &HashMap<String, Picked>, answer: &mut Answ
     if !has_started {
         answer.put("start", json!({"content_type": if is_stream { "text/event-stream" } else { "application/json" }}));
     }
-    ready.push_str(&String::from_utf8_lossy(if model.runner == Runner::LmStudio { &lines } else { &[] }));
+    ready.push_str(&String::from_utf8_lossy(if model.runner != Runner::Ollama { &lines } else { &[] }));
     let last = if is_stream { ready } else { reply.whole().to_string() };
     if !last.is_empty() {
         answer.put("data", json!({"data": last}));
@@ -680,14 +727,14 @@ async fn respond(body: &str, picked: &HashMap<String, Picked>, answer: &mut Answ
 
 /// An event with an error among an answer's. What the model writes is inside
 /// "choices", so an error it writes about is not taken for one.
-fn error_in(events: &str) -> Option<String> {
+pub(crate) fn error_in(events: &str) -> Option<String> {
     events.lines().filter_map(|l| serde_json::from_str::<Value>(l.strip_prefix("data:")?.trim()).ok()).find(|v| !v["error"].is_null() && v["choices"].is_null()).map(|v| reason(&v.to_string()))
 }
 
 const FULL: &str = "context_length_exceeded";
 
 /// In the words the server knows a full window by, so that it makes room.
-fn reason(text: &str) -> String {
+pub(crate) fn reason(text: &str) -> String {
     let v: Value = serde_json::from_str(text).unwrap_or_default();
     let said = v["error"]["message"].as_str().or_else(|| v["error"].as_str()).unwrap_or(text).trim();
     let low = said.to_lowercase();

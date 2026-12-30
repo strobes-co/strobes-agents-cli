@@ -86,7 +86,7 @@ const Sidebar: React.FC<SidebarProps> = (props) => {
 
     return (
         <aside className="side" aria-label="Navigation">
-            <div className="side__top" data-tauri-drag-region><Wordmark /></div>
+            <div className="side__top" data-tauri-drag-region><Wordmark height={14} /></div>
             <nav>
                 <button type="button" className="nav" disabled={!selected} onClick={props.onNewTask}><Edit size={16} /><span>New task</span><kbd>⌘N</kbd></button>
                 <button type="button" className="nav" onClick={props.onSearch}><Search size={16} /><span>Search</span><kbd>⌘K</kbd></button>
