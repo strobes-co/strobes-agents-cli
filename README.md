@@ -589,7 +589,7 @@ strobes workflow templates
 # live streaming TUI. Prompts for the workspace and any required variables.
 strobes workflow attach --template web-pentest -v TARGET=https://example.com
 
-# Start it in CI without a TUI (fire-and-forget; poll status separately)
+# Start it without the view; it goes on while the desktop app is open
 strobes workflow attach --template web-pentest -v TARGET=https://example.com --no-watch
 
 # Re-open the live TUI for a workspace whose workflow is already running
