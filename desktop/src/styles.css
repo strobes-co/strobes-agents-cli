@@ -689,7 +689,7 @@ button.cite:hover { background: var(--hover); border-color: var(--strong); }
 .command__out:hover .code__copy { opacity: 1; }
 .command__body .code pre { font-size: 12px; }
 
-.bar { display: flex; align-items: center; gap: 8px; padding: 16px; }
+.bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 16px; }
 .server { background: var(--layer); margin: 0 16px 1px; }
 .server__head { display: flex; align-items: center; gap: 16px; padding-inline-end: 16px; }
 .server__head > button:first-child { display: flex; flex: 1; align-items: center; gap: 12px; min-width: 0; min-height: 48px; padding: 6px 0 6px 16px; }
@@ -707,6 +707,28 @@ button.cite:hover { background: var(--hover); border-color: var(--strong); }
 .usage div { display: flex; align-items: baseline; justify-content: space-between; padding: 12px 0; border-bottom: 1px solid var(--line); }
 .usage dt { color: var(--text-2); }
 .usage dd { font-size: 20px; font-variant-numeric: tabular-nums; letter-spacing: 0; }
+
+.field select { height: 40px; padding: 0 12px; color: var(--text); background: var(--layer-2); border: 0; border-bottom: 1px solid var(--strong); }
+.market { margin: 0; padding: 0; list-style: none; }
+.market > li { display: flex; align-items: flex-start; gap: 16px; padding: 16px; border-bottom: 1px solid var(--line-2); }
+.market__logo { flex: none; color: var(--text); object-fit: contain; }
+.market > li > div { flex: 1; min-width: 0; }
+.market h3 small { margin-inline-start: 8px; color: var(--text-3); font-size: 12px; font-weight: 400; }
+.market p { margin: 4px 0; color: var(--text-2); line-height: 1.42857; }
+.market li > div > small { color: var(--text-3); font-size: 12px; }
+.market__does { display: grid; gap: 8px; margin: 0; }
+.market__does > div { display: grid; grid-template-columns: 140px 1fr; gap: 8px; }
+.market__does dt { color: var(--text-3); }
+.market__does dd { margin: 0; }
+.market__steps { display: flex; flex-direction: column; gap: 8px; margin: 0; padding-inline-start: 20px; line-height: 1.42857; }
+.market__copy { display: flex; align-items: center; gap: 8px; height: 40px; padding: 0 4px 0 16px; background: var(--layer-2); }
+.market__copy code { flex: 1; min-width: 0; overflow: hidden; font: 12px/20px var(--mono); text-overflow: ellipsis; white-space: nowrap; user-select: text; -webkit-user-select: text; }
+.market__write { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+.dialog--form .faint button, .dialog--form .noted button { color: var(--cds-link-primary); }
+.dialog--form .faint button:hover, .dialog--form .noted button:hover { text-decoration: underline; }
+.dialog--form form > .btn { align-self: flex-start; }
+.dialog--form .loading { padding: 0; }
+.bar--said { align-items: center; padding: 8px 16px; background: var(--layer); border-inline-start: 3px solid var(--cds-support-info); }
 
 /* ---- Search, settings, sign in ---- */
 /* The page itself is blurred: it draws the same everywhere, unlike backdrop-filter. */

@@ -64,6 +64,11 @@ secrets of the repository, for the workflow), and
   to the signature, so a build without a Developer ID asks again after each update.
 - **Each browser is a Chrome of its own**, by name, with its own sign-ins: one per
   account, side by side. An agent told the name works in that one.
+- **Browse** (Connections) offers vendors' own MCP servers with what each needs
+  (`src/model/market.ts`): read-only where there is a choice, local ones in a fixed
+  version. Hosted servers can sign people in through the browser (`src/mcp_auth.rs`
+  of the CLI; `strobes mcp login <name>`); tokens are kept in `mcp-auth.json`,
+  readable by the user only, and sent only to the address they were given for.
 - **MCP servers** (Connections) are the CLI's own `mcp.json`, in Claude Code's
   format. The page sees the names of variables and headers, never their values.
 - **Open in** hands a task to Claude Code, Codex, Gemini CLI, Cursor CLI, OpenCode

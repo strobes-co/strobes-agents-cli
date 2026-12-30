@@ -31,6 +31,10 @@ const APPS: &[App] = &[
     App { id: "strobes", label: "Strobes in a terminal", bin: "strobes" },
 ];
 
+pub fn is_installed(bin: &str) -> bool {
+    which(bin).is_some()
+}
+
 fn which(bin: &str) -> Option<PathBuf> {
     let names: Vec<String> = if cfg!(windows) { ["exe", "cmd", "bat"].iter().map(|e| format!("{bin}.{e}")).collect() } else { vec![bin.into()] };
     std::env::split_paths(&std::env::var_os("PATH")?).flat_map(|d| names.iter().map(move |n| d.join(n)).collect::<Vec<_>>()).find(|p| p.is_file())

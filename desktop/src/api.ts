@@ -180,8 +180,9 @@ export interface McpServer {
     runs: string;
     isRemote: boolean;
     secrets: string[];
-    state: 'off' | 'starting' | 'ready' | 'failed' | 'untrusted';
+    state: 'off' | 'starting' | 'ready' | 'failed' | 'untrusted' | 'signin';
     error: string;
+    signedIn: boolean;
     tools: { name: string; description: string }[];
     canEdit: boolean;
 }
@@ -309,6 +310,11 @@ export const api = {
     mcpAddJson: (json: string) => invoke<McpServer[]>('mcp_add_json', { json }),
     mcpRemove: (name: string) => invoke<McpServer[]>('mcp_remove', { name }),
     mcpEnable: (name: string, enabled: boolean) => invoke<McpServer[]>('mcp_enable', { name, enabled }),
+    /** Opens the server's page in the browser; ends once the person is done there. */
+    mcpSignIn: (name: string) => invoke<McpServer[]>('mcp_sign_in', { name }),
+    mcpSignInCancel: () => invoke<void>('mcp_sign_in_cancel'),
+    mcpSignOut: (name: string) => invoke<McpServer[]>('mcp_sign_out', { name }),
+    hasProgram: (name: string) => invoke<boolean>('has_program', { name }),
     mcpRestart: () => invoke<McpServer[]>('mcp_restart'),
     mcpImportable: () => invoke<{ name: string; runs: string }[]>('mcp_importable'),
     mcpImport: (names: string[]) => invoke<McpServer[]>('mcp_import', { names }),

@@ -401,6 +401,35 @@ async fn mcp_enable(name: String, enabled: bool) -> Res<Vec<mcps::ServerInfo>> {
     mcps::enable(&name, enabled)
 }
 
+/// Opens the server's own sign-in page in the browser and waits for the person.
+#[tauri::command]
+async fn mcp_sign_in(handle: AppHandle, name: String) -> Res<Vec<mcps::ServerInfo>> {
+    let done = mcps::sign_in(&name, |page| {
+        let _ = open_url(&handle, page);
+    })
+    .await;
+    if done.is_ok() {
+        show(&handle);
+    }
+    done
+}
+
+#[tauri::command]
+fn mcp_sign_in_cancel() {
+    mcps::sign_in_cancel();
+}
+
+#[tauri::command]
+fn mcp_sign_out(name: String) -> Res<Vec<mcps::ServerInfo>> {
+    mcps::sign_out(&name)
+}
+
+/// Is this program on the computer? Asked before offering what runs on it.
+#[tauri::command]
+fn has_program(name: String) -> bool {
+    matches!(name.as_str(), "uvx" | "npx" | "docker") && handoff::is_installed(&name)
+}
+
 #[tauri::command]
 async fn mcp_restart() -> Vec<mcps::ServerInfo> {
     mcps::restart()
@@ -593,6 +622,10 @@ pub fn run() {
             mcp_remove,
             mcp_enable,
             mcp_restart,
+            mcp_sign_in,
+            mcp_sign_in_cancel,
+            mcp_sign_out,
+            has_program,
             mcp_importable,
             mcp_import,
             handoff_apps,

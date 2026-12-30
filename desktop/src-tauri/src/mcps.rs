@@ -23,9 +23,11 @@ pub struct ServerInfo {
     pub is_remote: bool,
     /// Names of its variables or headers.
     pub secrets: Vec<String>,
-    /// off, starting, ready, failed, untrusted
+    /// off, starting, ready, failed, untrusted, signin
     pub state: &'static str,
     pub error: String,
+    /// Someone signed in to it through the browser here.
+    pub signed_in: bool,
     pub tools: Vec<Tool>,
     /// In the user's own file, so it can be changed here.
     pub can_edit: bool,
@@ -109,13 +111,14 @@ pub fn list() -> Vec<ServerInfo> {
             Some(Status::Ready) => ("ready", String::new()),
             Some(Status::Failed(e)) => ("failed", e.clone()),
             Some(Status::NeedsTrust) => ("untrusted", String::new()),
+            Some(Status::NeedsSignIn) => ("signin", String::new()),
             None => ("failed", mcp::check_entry(name, entry).err().map(text).unwrap_or_else(|| "It hasn\u{2019}t been started.".into())),
         };
         let tools = live
             .filter(|_| state == "ready")
             .map(|(_, _, t, _)| t.iter().map(|t| Tool { name: t.tool.clone(), description: t.description.clone() }).collect())
             .unwrap_or_default();
-        all.push(ServerInfo { name: name.clone(), runs, is_remote, secrets, state, error, tools, can_edit: true });
+        all.push(ServerInfo { name: name.clone(), runs, is_remote, secrets, state, error, signed_in: entry["url"].as_str().is_some_and(|u| strobes_core::mcp_auth::is_signed_in(name, u)), tools, can_edit: true });
     }
     all
 }
@@ -148,6 +151,27 @@ pub fn remove(name: &str) -> Res<Vec<ServerInfo>> {
 
 pub fn enable(name: &str, enabled: bool) -> Res<Vec<ServerInfo>> {
     changed(mcp::set_enabled(name, enabled))
+}
+
+/// The sign-in going on, to be called off by another or by the person.
+static SIGNING_IN: std::sync::Mutex<Option<tokio::sync::oneshot::Sender<()>>> = std::sync::Mutex::new(None);
+
+pub async fn sign_in(name: &str, open: impl FnOnce(&str)) -> Res<Vec<ServerInfo>> {
+    let (stop, stopped) = tokio::sync::oneshot::channel();
+    // Dropping the last one ends it.
+    drop(SIGNING_IN.lock().unwrap_or_else(|e| e.into_inner()).replace(stop));
+    tokio::select! {
+        done = mcp::sign_in(name, open) => changed(done),
+        _ = stopped => Err("You called it off.".into()),
+    }
+}
+
+pub fn sign_in_cancel() {
+    SIGNING_IN.lock().unwrap_or_else(|e| e.into_inner()).take();
+}
+
+pub fn sign_out(name: &str) -> Res<Vec<ServerInfo>> {
+    changed(strobes_core::mcp_auth::forget(name))
 }
 
 pub fn restart() -> Vec<ServerInfo> {

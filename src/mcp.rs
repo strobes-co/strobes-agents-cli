@@ -31,7 +31,7 @@ const CALL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(600);
 #[derive(Debug, Clone, PartialEq)]
 pub enum Spec {
     Stdio { command: String, args: Vec<String>, env: HashMap<String, String> },
-    Http { url: String, headers: HashMap<String, String> },
+    Http { url: String, headers: HashMap<String, String>, oauth: crate::mcp_auth::Client },
 }
 
 #[derive(Debug, Clone)]
@@ -42,6 +42,8 @@ pub struct ServerConfig {
     pub source: PathBuf,
     /// From a project file (needs `/mcp trust`).
     pub project: bool,
+    /// Longer than usual for one that has the person sign in as it starts.
+    pub start_timeout: std::time::Duration,
 }
 
 #[derive(Debug, Clone)]
@@ -60,7 +62,18 @@ pub enum Status {
     Failed(String),
     /// A project server the user hasn't trusted yet.
     NeedsTrust,
+    /// It takes people who signed in through the browser.
+    NeedsSignIn,
 }
+
+#[derive(Debug)]
+struct SignInNeeded(String);
+impl std::fmt::Display for SignInNeeded {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} needs you to sign in: Connections in the app, or `strobes mcp login {}`", self.0, self.0)
+    }
+}
+impl std::error::Error for SignInNeeded {}
 
 struct Conn {
     transport: Transport,
@@ -74,6 +87,7 @@ enum Transport {
         _child: tokio::process::Child,
     },
     Http {
+        name: String,
         url: String,
         headers: HashMap<String, String>,
         session: Mutex<Option<String>>,
@@ -136,7 +150,11 @@ pub fn parse_config(text: &str, source: PathBuf, project: bool) -> Result<Vec<Se
                 // The old SSE transport isn't supported; streamable HTTP is.
                 continue;
             }
-            Spec::Http { url: expand(url), headers: str_map(s.get("headers")) }
+            let mut oauth: crate::mcp_auth::Client = s.get("oauth").and_then(|o| serde_json::from_value(o.clone()).ok()).unwrap_or_default();
+            for v in [&mut oauth.client_id, &mut oauth.client_secret].into_iter().flatten() {
+                *v = expand(v);
+            }
+            Spec::Http { url: expand(url), headers: str_map(s.get("headers")), oauth }
         } else if let Some(cmd) = s.get("command").and_then(|c| c.as_str()) {
             Spec::Stdio {
                 command: expand(cmd),
@@ -150,7 +168,8 @@ pub fn parse_config(text: &str, source: PathBuf, project: bool) -> Result<Vec<Se
         } else {
             continue;
         };
-        out.push(ServerConfig { name, spec, source: source.clone(), project });
+        let start_timeout = s.get("startTimeout").and_then(|t| t.as_u64()).map_or(START_TIMEOUT, |t| std::time::Duration::from_secs(t.clamp(5, 600)));
+        out.push(ServerConfig { name, spec, source: source.clone(), project, start_timeout });
     }
     Ok(out)
 }
@@ -187,6 +206,11 @@ fn edit_file(file: &std::path::Path, change: impl FnOnce(&mut serde_json::Map<St
         .as_object_mut()
         .ok_or_else(|| anyhow!("mcpServers in {} should be an object", file.display()))?;
     change(servers)?;
+    write_private(file, &serde_json::to_string_pretty(&doc)?)
+}
+
+/// Whole or not at all, and readable by this user only.
+pub(crate) fn write_private(file: &std::path::Path, text: &str) -> Result<()> {
     if let Some(dir) = file.parent() {
         std::fs::create_dir_all(dir)?;
     }
@@ -200,7 +224,6 @@ fn edit_file(file: &std::path::Path, change: impl FnOnce(&mut serde_json::Map<St
         options.mode(0o600);
     }
     use std::io::Write;
-    let text = serde_json::to_string_pretty(&doc)?;
     let written = options.open(&tmp).and_then(|mut f| f.write_all(text.as_bytes())).and_then(|_| std::fs::rename(&tmp, file));
     if written.is_err() {
         let _ = std::fs::remove_file(&tmp);
@@ -244,7 +267,20 @@ pub fn add_servers(new: &serde_json::Map<String, Value>) -> Result<()> {
 }
 
 pub fn remove_server(name: &str) -> Result<()> {
-    edit_user_file(|servers| servers.remove(name).map(|_| ()).ok_or_else(|| anyhow!("there is no server named {name}")))
+    edit_user_file(|servers| servers.remove(name).map(|_| ()).ok_or_else(|| anyhow!("there is no server named {name}")))?;
+    crate::mcp_auth::forget(name)
+}
+
+/// Sign in to a hosted server through the browser; `open` shows the page.
+pub async fn sign_in(name: &str, open: impl FnOnce(&str)) -> Result<()> {
+    let server = configured().into_iter().find(|c| c.name == name).ok_or_else(|| anyhow!("there is no server named {name}"))?;
+    if server.project && !is_trusted() {
+        return Err(anyhow!("this project isn't trusted yet, run /mcp trust"));
+    }
+    match &server.spec {
+        Spec::Http { url, oauth, .. } => crate::mcp_auth::sign_in(name, url, oauth, open).await,
+        Spec::Stdio { .. } => Err(anyhow!("{name} runs on this computer and has its own way to sign in")),
+    }
 }
 
 pub fn set_enabled(name: &str, enabled: bool) -> Result<()> {
@@ -370,7 +406,28 @@ impl Conn {
     /// Streamable HTTP: POST one message; the reply is JSON or an SSE stream
     /// carrying it.
     async fn http_send(&self, msg: &Value, id: Option<i64>, timeout: std::time::Duration) -> Result<Value> {
-        let Transport::Http { url, headers, session, http } = &self.transport else { unreachable!() };
+        let Transport::Http { name, url, headers, .. } = &self.transport else { unreachable!() };
+        // A token someone set goes before one from signing in.
+        let is_set = headers.keys().any(|k| k.eq_ignore_ascii_case("authorization"));
+        let token = if is_set { None } else { crate::mcp_auth::token(name, url, None).await };
+        match self.http_try(msg, id, timeout, token.as_deref()).await {
+            Err(e) if e.is::<SignInNeeded>() && !is_set => {
+                let renewed = match &token {
+                    Some(t) => crate::mcp_auth::token(name, url, Some(t)).await,
+                    None => None,
+                };
+                match renewed {
+                    Some(t) => self.http_try(msg, id, timeout, Some(&t)).await,
+                    None => Err(e),
+                }
+            }
+            Err(e) if e.is::<SignInNeeded>() => Err(anyhow!("it doesn't accept this token. It may be mistyped, expired or lack a permission")),
+            other => other,
+        }
+    }
+
+    async fn http_try(&self, msg: &Value, id: Option<i64>, timeout: std::time::Duration, token: Option<&str>) -> Result<Value> {
+        let Transport::Http { name, url, headers, session, http } = &self.transport else { unreachable!() };
         let mut req = http
             .post(url)
             .header("Content-Type", "application/json")
@@ -381,11 +438,17 @@ impl Conn {
         for (k, v) in headers {
             req = req.header(k, v);
         }
+        if let Some(t) = token {
+            req = req.bearer_auth(t);
+        }
         if let Some(s) = session.lock().unwrap().clone() {
             req = req.header("Mcp-Session-Id", s);
         }
         // Without the address: it can carry a token, and errors are shown.
-        let resp = req.send().await.map_err(|e| e.without_url())?;
+        let resp = req.send().await.map_err(|e| if e.is_connect() { anyhow!("nothing answers at this address. Is it running?") } else { e.without_url().into() })?;
+        if resp.status().as_u16() == 401 {
+            return Err(SignInNeeded(name.clone()).into());
+        }
         if let Some(s) = resp.headers().get("mcp-session-id").and_then(|v| v.to_str().ok()) {
             *session.lock().unwrap() = Some(s.to_string());
         }
@@ -425,11 +488,27 @@ async fn connect(cfg: &ServerConfig) -> Result<Arc<Conn>> {
                 .current_dir(crate::project::root())
                 .stdin(std::process::Stdio::piped())
                 .stdout(std::process::Stdio::piped())
-                .stderr(std::process::Stdio::null())
+                .stderr(std::process::Stdio::piped())
                 .kill_on_drop(true);
             let mut child = cmd.spawn().with_context(|| format!("could not run `{command}`"))?;
             let stdout = child.stdout.take().ok_or_else(|| anyhow!("no stdout"))?;
             let stdin = child.stdin.take().ok_or_else(|| anyhow!("no stdin"))?;
+            // What it said last tells why it didn't start.
+            let said: Arc<Mutex<String>> = Default::default();
+            if let Some(err) = child.stderr.take() {
+                let said = said.clone();
+                tokio::spawn(async move {
+                    let mut lines = BufReader::new(err).lines();
+                    while let Ok(Some(line)) = lines.next_line().await {
+                        if !line.trim().is_empty() {
+                            // Some log as JSON: what they say is inside.
+                            let v = serde_json::from_str::<Value>(&line).unwrap_or(Value::Null);
+                            let text = v["text"].as_str().or(v["message"].as_str()).or(v["msg"].as_str()).unwrap_or(&line);
+                            *said.lock().unwrap() = text.trim().chars().take(300).collect();
+                        }
+                    }
+                });
+            }
             let pending: Arc<Mutex<HashMap<i64, oneshot::Sender<Value>>>> = Default::default();
             let p = pending.clone();
             let (reply_tx, mut reply_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
@@ -472,19 +551,23 @@ async fn connect(cfg: &ServerConfig) -> Result<Arc<Conn>> {
                     }
                 }
             });
-            return init(conn).await;
+            return init(conn, cfg.start_timeout).await.map_err(|e| {
+                let said = said.lock().unwrap().clone();
+                if said.is_empty() { e } else { anyhow!("{e:#}. It said: {said}") }
+            });
         }
-        Spec::Http { url, headers } => Transport::Http {
+        Spec::Http { url, headers, .. } => Transport::Http {
+            name: cfg.name.clone(),
             url: url.clone(),
             headers: headers.clone(),
             session: Mutex::new(None),
             http: reqwest::Client::new(),
         },
     };
-    init(Arc::new(Conn { transport, next_id: Mutex::new(0) })).await
+    init(Arc::new(Conn { transport, next_id: Mutex::new(0) }), cfg.start_timeout).await
 }
 
-async fn init(conn: Arc<Conn>) -> Result<Arc<Conn>> {
+async fn init(conn: Arc<Conn>, timeout: std::time::Duration) -> Result<Arc<Conn>> {
     conn.request(
         "initialize",
         json!({
@@ -492,7 +575,7 @@ async fn init(conn: Arc<Conn>) -> Result<Arc<Conn>> {
             "capabilities": {},
             "clientInfo": {"name": "strobes", "version": env!("CARGO_PKG_VERSION")},
         }),
-        START_TIMEOUT,
+        timeout,
     )
     .await?;
     conn.notify("notifications/initialized").await?;
@@ -564,6 +647,7 @@ pub fn start_all() {
                         s.tools = tools;
                         s.conn = Some(conn);
                     }
+                    Err(e) if e.is::<SignInNeeded>() => s.status = Status::NeedsSignIn,
                     Err(e) => s.status = Status::Failed(format!("{e:#}")),
                 }
             }
@@ -668,6 +752,7 @@ pub fn status() -> Vec<(String, String, Vec<String>, String)> {
                 Status::Starting => "starting…".to_string(),
                 Status::Ready => format!("connected · {} tools", s.tools.len()),
                 Status::Failed(e) => format!("failed: {e}"),
+                Status::NeedsSignIn => format!("sign in with: strobes mcp login {}", s.config.name),
                 Status::NeedsTrust => "not started — project server, run /mcp trust".to_string(),
             };
             (
@@ -778,6 +863,7 @@ for line in sys.stdin:
             spec: Spec::Stdio { command: "python3".into(), args: vec!["-c".into(), py.into()], env: Default::default() },
             source: PathBuf::from("test"),
             project: false,
+            start_timeout: START_TIMEOUT,
         };
         let conn = connect(&cfg).await.expect("connect");
         let tools = list_tools("t", &conn).await.unwrap();

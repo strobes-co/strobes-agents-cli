@@ -6,6 +6,7 @@ import { explain } from './errors';
 import { citeEvidence, labelOf, refsIn, toneOf, type Evidence } from './evidence';
 import { buildFeed } from './feed';
 import { groupTasks, listRequests, openState, shortAge, tasksSentence } from './tasks';
+import { isFilled, MARKET, RETURN_ADDRESS, startValues, withScheme } from './market';
 import { appendLive, buildTranscript, mergeEvents, nextAfterSeq, pruneLive, splitWork, stepsSummary, toTurns } from './transcript';
 import { codeActions, codeHeadline, commandTitle, isRawCode, failureLine, isMarkdown, stripAnsi, toolSummary, toolTitle } from './tools';
 
@@ -148,6 +149,41 @@ describe('live text', () => {
         expect(live).toHaveLength(2);
         expect(pruneLive(live, [ev('message.segment.completed', { text: 'Hello' })])).toMatchObject([{ text: 'Other' }]);
         expect(pruneLive(live, [ev('run.started')])).toBe(live);
+    });
+});
+
+describe('the marketplace', () => {
+    const way = (id: string, w: string) => MARKET.find((m) => m.id === id)!.ways.find((x) => x.id === w)!;
+    const filled = { token: ' t0k ', url: 'http://127.0.0.1:9876/mcp', clientId: 'id', clientSecret: 's3', cloud: 'us-2', org: 'acme.okta.com/', scopes: 'okta.users.read' };
+
+    it('makes entries that run, over encrypted or local addresses, in fixed versions', () => {
+        for (const item of MARKET) {
+            expect(item.id).toMatch(/^[a-z]+$/);
+            for (const w of item.ways) {
+                const e = w.entry(filled, false) as { url?: string; command?: string; args?: string[] };
+                if (e.url) expect(e.url).toMatch(/^(https:\/\/|http:\/\/127\.0\.0\.1:)/);
+                else expect(e.args!.some((a) => /^[\w-]+==\d/.test(a))).toBe(true);
+                expect(w.link?.url ?? 'https://x').toMatch(/^https:/);
+            }
+            expect(item.docs).toMatch(/^https:/);
+        }
+    });
+
+    it('starts read-only where there is a choice', () => {
+        expect(way('github', 'token').entry(filled, false)).toMatchObject({ url: 'https://api.githubcopilot.com/mcp/readonly', headers: { Authorization: 'Bearer t0k' } });
+        expect(way('github', 'token').entry(filled, true)).toMatchObject({ url: 'https://api.githubcopilot.com/mcp/' });
+        expect(way('crowdstrike', 'client').entry(filled, false)).toMatchObject({ env: { FALCON_MCP_READ_ONLY: 'true', FALCON_BASE_URL: 'https://api.us-2.crowdstrike.com' } });
+        expect(way('wiz', 'browser').entry({}, false)).toMatchObject({ oauth: { scopes: 'read:all offline_access' } });
+        expect(way('okta', 'browser').fields.find((f) => f.key === 'scopes')!.initial).not.toContain('manage');
+    });
+
+    it('asks for what is needed and no more', () => {
+        const hosted = way('crowdstrike', 'browser');
+        expect(isFilled(hosted, startValues(hosted))).toBe(false);
+        expect(isFilled(hosted, { ...startValues(hosted), clientId: 'x' })).toBe(true);
+        expect(hosted.entry({ cloud: 'eu-1', clientId: 'x', clientSecret: '' }, false)).toEqual({ type: 'http', url: 'https://mcp.eu-1.crowdstrike.com/v1', oauth: { clientId: 'x' } });
+        expect(withScheme(' acme.okta.com/ ')).toBe('https://acme.okta.com');
+        expect(RETURN_ADDRESS).toBe('http://127.0.0.1:41957/callback');
     });
 });
 

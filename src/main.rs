@@ -234,6 +234,10 @@ enum McpAction {
     Serve,
     /// Show configured MCP servers and their tools.
     List,
+    /// Sign in to a hosted MCP server through the browser.
+    Login { name: String },
+    /// Forget that sign-in.
+    Logout { name: String },
 }
 
 #[derive(Subcommand)]
@@ -1156,6 +1160,23 @@ async fn run() -> Result<()> {
             mcp::start_all();
             mcp::wait_ready(std::time::Duration::from_secs(20)).await;
             run_command_cli(&profile, "mcp", &[], None).await
+        }
+        Cmd::Mcp { action: McpAction::Login { name } } => {
+            mcp::sign_in(&name, |page| {
+                if open_browser(page) {
+                    println!("Finish signing in to {name} in your browser. If it didn't open, go to:\n{page}");
+                } else {
+                    println!("Open this address to sign in to {name}:\n{page}");
+                }
+            })
+            .await?;
+            println!("Signed in to {name}.");
+            Ok(())
+        }
+        Cmd::Mcp { action: McpAction::Logout { name } } => {
+            strobes_core::mcp_auth::forget(&name)?;
+            println!("Signed out of {name} on this computer.");
+            Ok(())
         }
         Cmd::Skills { args } => run_command_cli(&profile, "skills", &args, None).await,
         Cmd::Memory { args } => run_command_cli(&profile, "memory", &args, None).await,

@@ -79,6 +79,52 @@ async fn a_server_from_adding_to_removing() {
     assert!(!keyed.error.is_empty() && !serde_json::to_string(&keyed).unwrap().contains("s3cret"), "{}", keyed.error);
     mcps::remove("keyed").unwrap();
 
+    // One that wants people to sign in says so, works once they did, and
+    // forgets it with them.
+    let py = r#"
+import json,sys
+from http.server import *
+class H(BaseHTTPRequestHandler):
+    def log_message(self,*a): pass
+    def do_POST(self):
+        m=json.loads(self.rfile.read(int(self.headers['content-length'])))
+        if self.headers.get('authorization')!='Bearer good':
+            self.send_response(401); self.send_header('www-authenticate','Bearer'); self.send_header('content-length','0'); self.end_headers(); return
+        r={'tools':[{'name':'look'}]} if m['method']=='tools/list' else {}
+        b=json.dumps({'jsonrpc':'2.0','id':m.get('id'),'result':r}).encode()
+        self.send_response(200); self.send_header('content-type','application/json'); self.send_header('content-length',str(len(b))); self.end_headers(); self.wfile.write(b)
+s=ThreadingHTTPServer(('127.0.0.1',0),H); print(s.server_port,flush=True); s.serve_forever()
+"#;
+    let mut hosted = std::process::Command::new("python3").args(["-c", py]).stdout(std::process::Stdio::piped()).spawn().unwrap();
+    let mut port = String::new();
+    std::io::BufRead::read_line(&mut std::io::BufReader::new(hosted.stdout.take().unwrap()), &mut port).unwrap();
+    let url = format!("http://127.0.0.1:{}/mcp", port.trim());
+    let state = || async {
+        for _ in 0..100 {
+            if let Some(s) = mcps::list().into_iter().find(|s| s.name == "hosted" && s.state != "starting") {
+                return s;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("never settled");
+    };
+    mcps::add("hosted", json!({"url": url})).unwrap();
+    assert_eq!(state().await.state, "signin");
+    let kept = json!({"hosted": {"url": url, "resource": url, "token_endpoint": url, "client_id": "a", "access_token": "good"}});
+    std::fs::write(strobes_core::config::config_dir().join("mcp-auth.json"), kept.to_string()).unwrap();
+    mcps::restart();
+    let ready = state().await;
+    assert_eq!((ready.state, ready.signed_in, ready.tools.len()), ("ready", true, 1));
+    assert!(!serde_json::to_string(&ready).unwrap().contains("good"));
+    mcps::sign_out("hosted").unwrap();
+    assert_eq!(state().await.state, "signin");
+    mcps::remove("hosted").unwrap();
+    mcps::add("hosted", json!({"url": url, "headers": {"Authorization": "Bearer typo"}})).unwrap();
+    let refused = state().await;
+    assert!(refused.state == "failed" && refused.error.contains("accept this token"), "{}", refused.error);
+    mcps::remove("hosted").unwrap();
+    let _ = hosted.kill();
+
     mcps::remove("echoer").unwrap();
     assert!(mcps::remove("missing").unwrap().is_empty());
     let _ = std::fs::remove_dir_all(&dir);
