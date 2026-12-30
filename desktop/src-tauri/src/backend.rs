@@ -686,6 +686,11 @@ impl Backend {
         }
     }
 
+    /// Is a workflow of that organization known to run here?
+    pub fn works_for(&self, org: &str) -> bool {
+        self.working().contains_key(org)
+    }
+
     /// The account that is shown, and the others with a workflow that runs here.
     pub fn accounts(&self) -> Vec<(Profile, Arc<ApiClient>)> {
         let shown = self.api().ok().map(|api| (self.profile(), api));
@@ -700,6 +705,9 @@ impl Backend {
         // Else it went on with what was just paused for leaving.
         anyhow::ensure!(!self.is_leaving.load(Ordering::SeqCst), "the app is closing");
         let found = local_work::look(api, false).await?;
+        // Signed out while it was asked.
+        let is_current = self.accounts().iter().any(|(p, _)| p == profile);
+        anyhow::ensure!(is_current, "signed out");
         self.is_working(profile.clone(), api.clone(), found["workflows"].as_u64().unwrap_or(0) > 0);
         Ok(found)
     }

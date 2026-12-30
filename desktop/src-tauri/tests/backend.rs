@@ -285,7 +285,7 @@ async fn a_command_of_a_run_that_is_over_ends() {
     let (task, ws) = (id(), id());
     let marker = std::env::temp_dir().join(format!("must-not-exist-{}", id()));
     let server = Server {
-        on_connect: Mutex::new(vec![local(&format!("echo up; sleep 3; touch {}", marker.display()))]),
+        on_connect: Mutex::new(vec![local(&format!("echo up; sleep 4; touch {}", marker.display()))]),
         local_work: Mutex::new(Some(json!({"workflows": 1, "threads": [{"thread_id": task, "run_id": id(), "workspace_id": ws, "title": "Task: Recon"}]}))),
         ..Default::default()
     };
@@ -296,12 +296,22 @@ async fn a_command_of_a_run_that_is_over_ends() {
     let goes = || strobes_core::jobs::list().iter().any(|j| j.thread_id == task && j.running());
     until("its command runs", goes).await;
     *server.local_work.lock().unwrap() = Some(json!({"workflows": 1, "threads": []}));
+    // Not named any more, but the run goes on, as the setup's does at its end.
+    server.runs.lock().unwrap().push(json!({"thread_id": task}));
+    for _ in 0..4 {
+        strobes_desktop::follow::look(&app, &mut seen).await;
+    }
+    assert!(goes());
+    server.runs.lock().unwrap().clear();
+    *server.local_work.lock().unwrap() = Some(json!({"workflows": 1, "threads": [{"thread_id": task, "run_id": id(), "workspace_id": ws, "title": "Task: Recon"}]}));
+    strobes_desktop::follow::look(&app, &mut seen).await;
+    *server.local_work.lock().unwrap() = Some(json!({"workflows": 1, "threads": []}));
     for _ in 0..3 {
         assert!(goes());
         strobes_desktop::follow::look(&app, &mut seen).await;
     }
     until("it was ended", || !goes()).await;
-    tokio::time::sleep(Duration::from_secs(3)).await;
+    tokio::time::sleep(Duration::from_secs(4)).await;
     assert!(!marker.exists());
 }
 

@@ -319,6 +319,8 @@ impl Config {
     pub fn update<T>(change: impl FnOnce(&mut Self) -> T) -> Result<T> {
         static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
         let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+        // The app and a terminal change them too. Let go of when it is closed.
+        let _all = std::fs::create_dir_all(config_dir()).and_then(|_| std::fs::File::create(config_dir().join("config.lock"))).and_then(|f| f.lock().map(|_| f));
         if !Self::is_readable() {
             anyhow::bail!("{} can't be read. Fix it, or move it away and sign in again", config_path().display());
         }
@@ -527,7 +529,7 @@ pub(crate) mod save_permissions_tests {
         let files = std::fs::read_dir(&tmp).unwrap().count();
         std::env::remove_var("STROBES_AI_HOME");
         let _ = std::fs::remove_dir_all(&tmp);
-        assert_eq!((lost, opened, files), (0, 60, 2));
+        assert_eq!((lost, opened, files), (0, 60, 3));
         assert_eq!(kept.unwrap(), "{ half");
         assert_eq!((refused, untouched.as_str(), asks), (true, "{ half", true));
     }

@@ -445,7 +445,7 @@ fn is_busy(thread_id: &str) -> bool {
 }
 
 /// Does the server say none of the task's runs is going? Not knowing is no.
-async fn is_over(api: Option<&ApiClient>, workspace_id: &str, thread_id: &str) -> bool {
+pub(crate) async fn is_over(api: Option<&ApiClient>, workspace_id: &str, thread_id: &str) -> bool {
     let Some(api) = api else { return false };
     let path = format!("/cli/runs/?active=true&limit=200&workspace_id={workspace_id}");
     let asked = tokio::time::timeout(Duration::from_secs(15), api.cli_json("GET", &path, None)).await;
