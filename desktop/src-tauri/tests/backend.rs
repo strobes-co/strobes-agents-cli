@@ -336,7 +336,8 @@ async fn a_browser_an_agent_asked_for_opens() {
     let ws = id();
     app.start_task(&ws, "Open the browser once", None, None).await.unwrap();
     let mut found = Vec::new();
-    for _ in 0..100 {
+    // Longer than the app waits for it, which then says why.
+    for _ in 0..300 {
         found = strobes_desktop::browsers::list(&ws).await;
         if !found.is_empty() {
             break;
