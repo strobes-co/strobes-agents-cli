@@ -19,6 +19,9 @@ struct Prefs {
     /// Where each workspace's code is, to fix findings in.
     #[serde(default)]
     repos: std::collections::BTreeMap<String, std::path::PathBuf>,
+    /// What macOS was made to ask about, and by which build of the app.
+    #[serde(default)]
+    asked: std::collections::BTreeMap<String, String>,
 }
 
 fn prefs_path() -> std::path::PathBuf {
@@ -62,6 +65,16 @@ pub fn remember(name: &str) {
 
 pub fn hides_browser() -> bool {
     !prefs().browser_window
+}
+
+pub fn was_asked(id: &str, build: &str) -> bool {
+    prefs().asked.get(id).is_some_and(|b| b == build)
+}
+
+pub fn set_asked(id: &str, build: &str) {
+    save_prefs(|p| {
+        p.asked.insert(id.into(), build.into());
+    });
 }
 
 pub fn repo(workspace_id: &str) -> Option<std::path::PathBuf> {

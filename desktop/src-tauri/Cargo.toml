@@ -24,7 +24,6 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 strobes-agents-cli = { path = "../.." }
 tauri = { version = "2", features = [] }
-tauri-plugin-notification = "2"
 tauri-plugin-opener = "2"
 tauri-plugin-dialog = "2"
 tauri-plugin-single-instance = "2"
@@ -41,6 +40,15 @@ reqwest = { version = "0.12", features = ["json"] }
 tokio-tungstenite = { version = "0.24", features = ["native-tls"] }
 arboard = { version = "3.7.0", default-features = false }
 regex = "1.13.2"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+block2 = "0.6"
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", features = ["NSBundle", "NSError", "NSString"] }
+objc2-user-notifications = "0.3"
+
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+tauri-plugin-notification = "2"
 
 [profile.release]
 opt-level = 2

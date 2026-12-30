@@ -3,6 +3,7 @@
 import React, { useEffect, useState } from 'react';
 import { api, type Session } from '../api';
 import { Button, Dialog, Segments, Switch } from './kit';
+import { isMac } from './setup';
 import { chooseTheme, themeChoice, type ThemeChoice } from './theme';
 import { useToasts } from './toasts';
 
@@ -10,7 +11,7 @@ const Setting: React.FC<{ title: string; text: string; children?: React.ReactNod
     <div className="setting"><div><h3>{title}</h3><p>{text}</p></div>{children}</div>
 );
 
-const Settings: React.FC<{ open: boolean; session: Session; onSession: (s: Session) => void; onClose: () => void }> = ({ open, session, onSession, onClose }) => {
+const Settings: React.FC<{ open: boolean; session: Session; onSession: (s: Session) => void; onSetup: () => void; onClose: () => void }> = ({ open, session, onSession, onSetup, onClose }) => {
     const { fail } = useToasts();
     const [theme, setTheme] = useState<ThemeChoice>(themeChoice);
     // The terminal may have changed them since.
@@ -34,10 +35,9 @@ const Settings: React.FC<{ open: boolean; session: Session; onSession: (s: Sessi
             <Setting title="Give the agents’ browser its own window" text="Off, Chrome is only in the Browser panel. Some sites treat a browser without a window differently; turn this on if one refuses to load. Applies to browsers opened from now on.">
                 <Switch label="Give the agents’ browser its own window" on={!session.hideBrowser} onChange={(on) => void api.setHideBrowser(!on).then(onSession, fail)} />
             </Setting>
-            <Setting
-                title="Security tools"
-                text={session.hasTools ? 'Installed. Agents use the bundled nuclei, nmap, httpx and Python.' : 'Not installed. Agents use whatever this computer has. Run “strobes pack --install” in a terminal to add them.'}
-            />
+            <Setting title={isMac ? 'Permissions and tools' : 'Browser and tools'} text={isMac ? 'What macOS lets agents reach, Chrome and the security tools.' : 'Chrome and the security tools agents use.'}>
+                <Button look="line" onClick={() => { onClose(); onSetup(); }}>Check</Button>
+            </Setting>
             <Setting title={profile?.email ?? 'Account'} text={`${profile?.host ?? ''}. Signing out also signs the terminal out of this organization.`}>
                 <Button look="line" onClick={() => void api.signOut().then((s) => { onClose(); onSession(s); }, fail)}>Sign out</Button>
             </Setting>

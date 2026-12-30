@@ -45,6 +45,12 @@ export interface Session {
     version: string;
 }
 
+/** Something the app needs from this computer. `ask`: nobody was asked yet, or it isn't installed. */
+export interface Need {
+    id: 'folders' | 'network' | 'notifications' | 'disk' | 'chrome' | 'tools';
+    state: 'on' | 'off' | 'ask';
+}
+
 export interface Workspace {
     id: string;
     name: string;
@@ -289,6 +295,9 @@ export const api = {
     jobStop: (id: number) => invoke<boolean>('job_stop', { id }),
     openLink: (url: string) => invoke<void>('open_link', { url }),
     openFolder: (workspaceId: string) => invoke<void>('open_folder', { workspaceId }),
+    setupCheck: () => invoke<Need[]>('setup_check'),
+    setupAsk: (id: Need['id']) => invoke<void>('setup_ask', { id }),
+    setupOpen: (id: Need['id']) => invoke<void>('setup_open', { id }),
     setBadge: (count: number) => invoke<void>('set_badge', { count }),
 };
 

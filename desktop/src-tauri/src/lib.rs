@@ -11,6 +11,7 @@ pub mod chats;
 pub mod handoff;
 pub mod mcps;
 pub mod session;
+pub mod setup;
 
 use backend::{Backend, Job, Login, Res, SessionInfo};
 use chats::{ChatEvent, Notice, Sink};
@@ -37,7 +38,6 @@ impl Sink for Window {
     }
 
     fn notice(&self, _thread_id: &str, title: &str, notice: Notice) {
-        use tauri_plugin_notification::NotificationExt;
         let focused = self.0.get_webview_window("main").and_then(|w| w.is_focused().ok()).unwrap_or(false);
         if focused {
             return;
@@ -47,7 +47,14 @@ impl Sink for Window {
             Notice::Finished(s) if s == "completed" => ("Task finished", title.to_string()),
             Notice::Finished(s) => ("Task stopped", format!("{title}\n{s}")),
         };
-        let _ = self.0.notification().builder().title(head).body(body).show();
+        // The plugin's way says nothing about whether macOS lets them through.
+        #[cfg(target_os = "macos")]
+        tauri::async_runtime::spawn(setup::mac::notify(head.to_string(), body));
+        #[cfg(not(target_os = "macos"))]
+        {
+            use tauri_plugin_notification::NotificationExt;
+            let _ = self.0.notification().builder().title(head).body(body).show();
+        }
     }
 }
 
@@ -410,6 +417,24 @@ fn set_badge(window: tauri::WebviewWindow, count: i64) {
     let _ = window.set_badge_count((count > 0).then_some(count));
 }
 
+/// What the app needs from this computer, and whether it has it.
+#[tauri::command]
+async fn setup_check() -> Vec<setup::Need> {
+    setup::check().await
+}
+
+#[tauri::command]
+async fn setup_ask(id: String) -> Res<()> {
+    setup::ask(&id).await
+}
+
+#[tauri::command]
+fn setup_open(handle: AppHandle, id: String) -> Res<()> {
+    use tauri_plugin_opener::OpenerExt;
+    let page = setup::page(&id).ok_or("There is no page for that.")?;
+    handle.opener().open_url(page, None::<&str>).map_err(|e| e.to_string())
+}
+
 fn show(app: &AppHandle) {
     if let Some(w) = app.get_webview_window("main") {
         let _ = w.unminimize();
@@ -420,9 +445,10 @@ fn show(app: &AppHandle) {
 
 pub fn run() {
     backend::prepare_process();
-    tauri::Builder::default()
-        .plugin(tauri_plugin_single_instance::init(|app, _, _| show(app)))
-        .plugin(tauri_plugin_notification::init())
+    let app = tauri::Builder::default();
+    #[cfg(not(target_os = "macos"))]
+    let app = app.plugin(tauri_plugin_notification::init());
+    app.plugin(tauri_plugin_single_instance::init(|app, _, _| show(app)))
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
@@ -496,7 +522,10 @@ pub fn run() {
             fix_finding_in,
             code_folder,
             choose_code_folder,
-            set_badge
+            set_badge,
+            setup_check,
+            setup_ask,
+            setup_open
         ])
         .build(tauri::generate_context!())
         .expect("the app could not start")

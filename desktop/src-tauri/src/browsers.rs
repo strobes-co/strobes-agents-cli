@@ -586,6 +586,11 @@ pub async fn close_started() {
     let _ = tokio::time::timeout(Duration::from_secs(3), futures_util::future::join_all(closing)).await;
 }
 
+/// The Chrome agents use here.
+pub fn chrome() -> Option<PathBuf> {
+    std::env::var_os("STROBES_CHROME").map(PathBuf::from).filter(|p| p.exists()).or_else(strobes_core::browser::find_chrome)
+}
+
 /// Start the workspace's browser of this name as the agent's code would: same
 /// profile and port file, so that code goes on in it. One that runs is kept.
 /// Returns the name it is listed under.
@@ -605,8 +610,7 @@ pub async fn start(workspace_id: &str, name: &str) -> Result<String, String> {
     if answers().await {
         return Ok(name);
     }
-    let chrome = std::env::var_os("STROBES_CHROME").map(PathBuf::from).filter(|p| p.exists()).or_else(strobes_core::browser::find_chrome);
-    let chrome = chrome.ok_or("Install Google Chrome to let agents use a browser on this computer.")?;
+    let chrome = chrome().ok_or("Install Google Chrome to let agents use a browser on this computer.")?;
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     // Left by one that was killed; Chrome writes a new one.
     let _ = std::fs::remove_file(dir.join("DevToolsActivePort"));

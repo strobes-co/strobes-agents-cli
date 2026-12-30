@@ -298,10 +298,9 @@ kbd { margin-inline-start: 8px; color: var(--text-3); font: inherit; }
 .turn__head span:not(.avatar) { color: var(--text-3); font-size: 12px; letter-spacing: 0.32px; }
 .avatar { display: grid; flex: none; place-items: center; width: 32px; height: 32px; }
 .avatar--event { color: var(--text-2); background: var(--layer); }
-.avatar__eyes { transform-origin: 0 -10px; animation: blink 5.2s infinite; }
-@keyframes blink { 0%, 95%, 100% { transform: none; } 97.5% { transform: scaleY(0.08); } }
-.avatar--on svg { animation: bob 0.9s cubic-bezier(0.4, 0.14, 0.3, 1) infinite alternate; }
-@keyframes bob { from { transform: translateY(1.5px) rotate(-4deg); } to { transform: translateY(-1.5px) rotate(4deg) scale(1.05); } }
+.avatar circle { fill: var(--text); }
+.avatar--on circle { animation: twinkle 1.9s ease-in-out infinite; }
+@keyframes twinkle { 50% { opacity: 0.12; } }
 
 .said { color: var(--text-2); }
 .chat__items > .said { margin-top: -12px; padding-inline-start: 48px; }
@@ -674,6 +673,22 @@ body:has(.palette) #root { filter: blur(12px); }
 .sign-in p.sign-in__code { font: 32px/1.25 var(--mono); }
 .sign-in__code span { display: inline-block; }
 
+.setup { height: 100%; overflow-y: auto; color: var(--text); }
+.setup > div { display: flex; flex-direction: column; gap: 16px; width: min(640px, 100% - 48px); margin: 0 auto; padding: 64px 0 48px; }
+.setup h1 { margin-top: 16px; font-size: 28px; font-weight: 400; line-height: 1.28572; letter-spacing: 0; }
+.setup p { line-height: 1.42857; }
+.setup .faint { color: var(--text-3); font-size: 12px; }
+.setup .btn--big { align-self: flex-end; min-width: 196px; }
+.need { display: flex; align-items: center; gap: 16px; padding: 16px 0; border-top: 1px solid var(--line-2); }
+.need:last-child { border-bottom: 1px solid var(--line-2); }
+.need > svg { flex: none; align-self: flex-start; color: var(--text-2); }
+.need > div { flex: 1; min-width: 0; }
+.need h3 small { margin-inline-start: 8px; color: var(--text-3); font-size: 12px; font-weight: 400; }
+.need p { margin-top: 4px; color: var(--text-2); }
+.need p.noted--error { color: var(--red); }
+.need__on { display: flex; flex: none; align-items: center; gap: 8px; color: var(--text-2); }
+.need__on svg { color: var(--cds-support-success); }
+
 @media (max-width: 860px) {
     .side { width: 208px; }
     .chat__scroll { padding-inline: 16px; }
@@ -684,7 +699,7 @@ body:has(.palette) #root { filter: blur(12px); }
 
 ::view-transition-old(root), ::view-transition-new(root) { animation-duration: 240ms; }
 @media (prefers-reduced-motion: reduce) {
-    .avatar--on svg, .avatar__eyes, .shimmer { animation: none; }
+    .avatar--on circle, .shimmer { animation: none; }
     .shimmer { color: var(--text-2) !important; background: none; }
     .spinner { animation-duration: 2.4s; }
     .chevron { transition: none; }

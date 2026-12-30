@@ -10,6 +10,7 @@ import { page as pageMotion, slide } from './motion';
 import Palette from './palette';
 import { Panel, Rail, VIEWS, type PanelView } from './panels';
 import Settings from './settings';
+import Setup, { needsSetup, setupSeen } from './setup';
 import Sidebar from './sidebar';
 import SignIn from './sign-in';
 import TaskPage from './task-page';
@@ -161,7 +162,7 @@ const WorkspaceView: React.FC<WorkspaceViewProps> = ({ workspace, page, draft, v
 };
 
 /** Mounted once per profile, so nothing of one organization shows in another. */
-const Main: React.FC<{ session: Session; onSession: (s: Session) => void; onAddProfile: () => void }> = ({ session, onSession, onAddProfile }) => {
+const Main: React.FC<{ session: Session; onSession: (s: Session) => void; onAddProfile: () => void; onSetup: () => void }> = ({ session, onSession, onAddProfile, onSetup }) => {
     const { fail } = useToasts();
     const [workspaces, setWorkspaces] = useState<Workspace[] | null>(null);
     const [failed, setFailed] = useState<Failure | null>(null);
@@ -334,7 +335,7 @@ const Main: React.FC<{ session: Session; onSession: (s: Session) => void; onAddP
                 ask={hasExpired && !isTold && !!workspaces ? { title: 'Sign in again', body: 'Your sign-in has expired or was revoked. What is on screen stays, but nothing new is loaded and messages can’t be sent.', action: 'Sign in', isSafe: true, run: onAddProfile } : null}
                 onClose={() => setIsTold(true)}
             />
-            <Settings open={overlay === 'settings'} session={session} onSession={onSession} onClose={() => setOverlay(null)} />
+            <Settings open={overlay === 'settings'} session={session} onSession={onSession} onSetup={onSetup} onClose={() => setOverlay(null)} />
         </div>
     );
 };
@@ -343,6 +344,7 @@ const Root: React.FC = () => {
     const { fail } = useToasts();
     const [session, setSession] = useState<Session | null>(null);
     const [isAdding, setIsAdding] = useState(false);
+    const [isSetup, setIsSetup] = useState(needsSetup);
     useEffect(() => void api.session().then(setSession).catch(fail), [fail]);
     const isIn = session?.signedIn ?? false;
     useEffect(() => {
@@ -368,9 +370,14 @@ const Root: React.FC = () => {
                     <SignIn onDone={done} />
                 ) : (
                     <>
-                        <div className="root" inert={isAdding}><Main session={session} onSession={setSession} onAddProfile={() => setIsAdding(true)} /></div>
+                        <div className="root" inert={isAdding || isSetup}><Main session={session} onSession={setSession} onAddProfile={() => setIsAdding(true)} onSetup={() => setIsSetup(true)} /></div>
                         {/* Over it, so what is being read or written is there again after. */}
                         <AnimatePresence>
+                            {isSetup && !isAdding && (
+                                <motion.div key="setup" className="over" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={{ duration: 0.18 }}>
+                                    <Setup onDone={() => { setupSeen(); setIsSetup(false); }} />
+                                </motion.div>
+                            )}
                             {isAdding && (
                                 <motion.div key="again" className="over" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={{ duration: 0.18 }}>
                                     <SignIn url={session.profiles.find((p) => p.name === session.current)?.url} onDone={done} onCancel={() => setIsAdding(false)} />
