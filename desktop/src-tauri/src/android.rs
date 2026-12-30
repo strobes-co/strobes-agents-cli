@@ -590,7 +590,8 @@ async fn launch() -> Res<()> {
     });
     let said = || std::fs::read_to_string(&log).unwrap_or_default();
     qmp.call("qmp_capabilities", json!({})).await.map_err(|_| why_not(&said()))?;
-    let until = Instant::now() + READY_IN;
+    let mut until = Instant::now() + READY_IN;
+    let mut is_mended = false;
     loop {
         if CANCEL.load(Ordering::Relaxed) {
             return Err(String::new());
@@ -603,7 +604,15 @@ async fn launch() -> Res<()> {
         }
         let ask = device.shell_within("getprop strobes.ready", Duration::from_secs(3));
         if ask.await.is_ok_and(|s| s == "1") {
-            break;
+            let is_cut_off = !is_mended && device.shell_within(IS_CUT_OFF, Duration::from_secs(12)).await.is_ok_and(|s| s.trim() == "yes");
+            if !is_cut_off {
+                break;
+            }
+            is_mended = true;
+            let _ = device.shell_within(NO_PROXY, Duration::from_secs(6)).await;
+            // Gone at once, or it would still be taken for ready.
+            let _ = device.shell_within("su -c 'resetprop -d strobes.ready; reboot'", Duration::from_secs(5)).await;
+            until = Instant::now() + READY_IN;
         }
         tokio::time::sleep(Duration::from_millis(700)).await;
     }
@@ -635,17 +644,24 @@ async fn notice_end(log: PathBuf) {
     }
 }
 
+/// The bridge's proxy ends with it. Left set, Android checks its connection through
+/// a port nobody listens on at the next start, and isn't online until the one after.
+/// Settings reach the disk a little later than they are set, hence the wait.
+const NO_PROXY: &str = "su -c 'am force-stop co.strobes.bridge'; settings put global http_proxy :0; \
+    for s in host port exclusion_list; do settings delete global global_http_proxy_$s; done >/dev/null; \
+    su -c 'n=0; while grep -q global_http_proxy_host /data/system/users/0/settings_global.xml && [ $n -lt 30 ]; do sleep 0.1; n=$((n+1)); done; sync'";
+
+/// Whether that has happened, as when the computer lost power. Without a rule for
+/// everyone no app is online; the log says if a proxy was why, and not this
+/// computer's own connection.
+const IS_CUT_OFF: &str = "n=0; while [ $n -lt 6 ]; do ip rule | grep -q 'uidrange 0-2147483647' && exit; sleep 1; n=$((n+1)); done; \
+    logcat -d | grep -q 'NetworkMonitor.*Failed to connect to /127.0.0.1' && echo yes";
+
 /// Ends the machine, after a moment for Android to write down what it holds.
 async fn end() {
     let Some(mut m) = phone().machine.take() else { return };
     if m.is_ready {
-        // The bridge's proxy ends with it. Left set, Android would check its
-        // connection through a port nobody listens on, and never be online again.
-        // Settings reach the disk a little later than they are set, hence the wait.
-        let last = "su -c 'am force-stop co.strobes.bridge'; settings put global http_proxy :0; \
-            for s in host port exclusion_list; do settings delete global global_http_proxy_$s; done >/dev/null; \
-            su -c 'n=0; while grep -q global_http_proxy_host /data/system/users/0/settings_global.xml && [ $n -lt 30 ]; do sleep 0.1; n=$((n+1)); done; sync'";
-        let _ = m.device.shell_within(last, Duration::from_secs(6)).await;
+        let _ = m.device.shell_within(NO_PROXY, Duration::from_secs(6)).await;
     }
     let _ = std::fs::remove_file(own().join("pid"));
     let _ = tokio::time::timeout(Duration::from_secs(2), m.qmp.call("quit", json!({}))).await;

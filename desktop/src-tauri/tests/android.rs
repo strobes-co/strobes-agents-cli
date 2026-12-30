@@ -41,6 +41,17 @@ async fn agents_reach_it() {
     println!("again in {:?}", began.elapsed());
     assert!(again.contains(&id));
 
+    // Cut off, as when the computer loses power: the bridge's proxy stays set.
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    let pid = std::fs::read_to_string(dir.join("android/phone/pid")).unwrap();
+    let killed = if cfg!(windows) { std::process::Command::new("taskkill").args(["/F", "/PID", pid.trim()]).status() } else { std::process::Command::new("kill").args(["-9", pid.trim()]).status() };
+    assert!(killed.unwrap().success());
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    let began = Instant::now();
+    let after = strobes_core::own_tools::call("android_start", &serde_json::json!({})).await.unwrap().unwrap();
+    println!("again after a cut in {:?}", began.elapsed());
+    assert!(after.contains(&id));
+
     if let Ok(seconds) = std::env::var("STROBES_TEST_HOLD") {
         println!("holding {id}");
         tokio::time::sleep(Duration::from_secs(seconds.parse().unwrap())).await;
