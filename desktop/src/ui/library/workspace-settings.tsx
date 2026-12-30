@@ -2,7 +2,7 @@
 
 import React, { useCallback, useEffect, useState } from 'react';
 import { api, errorText, type Model, type WorkspaceSettings as Values } from '../../api';
-import { Button, Dialog, Switch } from '../kit';
+import { Button, Dialog, Select, Switch } from '../kit';
 import { useToasts } from '../toasts';
 import { Field, useLoad, Waiting } from './common';
 
@@ -15,18 +15,17 @@ export function useModels(): Model[] {
 }
 
 export const ModelSelect: React.FC<{ value: number | null; none: string; models: Model[]; disabled?: boolean; onChange: (id: number | null) => void }> = ({ value, none, models, disabled, onChange }) => (
-    <select value={value ?? ''} disabled={disabled} onChange={(e) => onChange(e.target.value ? Number(e.target.value) : null)}>
-        <option value="">{none}</option>
-        {value !== null && !models.some((m) => m.id === value) && <option value={value}>Model {value}</option>}
-        {models.map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}
-    </select>
+    <Select
+        label="Model" value={value ?? 0} disabled={disabled} onChange={(id) => onChange(id || null)}
+        groups={[
+            { options: [{ value: 0, label: none }, ...(value !== null && !models.some((m) => m.id === value) ? [{ value, label: `Model ${value}` }] : [])] },
+            { options: models.map((m) => ({ value: m.id, label: m.name })) },
+        ]}
+    />
 );
 
 export const EffortSelect: React.FC<{ value: string | null; disabled?: boolean; onChange: (e: string | null) => void }> = ({ value, disabled, onChange }) => (
-    <select value={value ?? ''} disabled={disabled} onChange={(e) => onChange(e.target.value || null)}>
-        <option value="">Automatic</option>
-        {EFFORTS.map(([id, label]) => <option key={id} value={id}>{label}</option>)}
-    </select>
+    <Select<string> label="Effort" value={value ?? ''} disabled={disabled} onChange={(e) => onChange(e || null)} groups={[{ options: [{ value: '', label: 'Automatic' }, ...EFFORTS.map(([id, label]) => ({ value: id, label }))] }]} />
 );
 
 /** Only what differs: another person's change to something else stays. */

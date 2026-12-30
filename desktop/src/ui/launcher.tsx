@@ -1,11 +1,11 @@
 /** Starts a workflow in as few steps as there are: which, on what, where. */
 
-import { ApplicationWeb, ApiKey, ArrowRight, Cloud, Code, DataVis_1, EarthFilled, Flow, Search, Tools, View, type CarbonIconType } from '@carbon/icons-react';
+import { Add, ApplicationWeb, ApiKey, ArrowRight, Cloud, Code, DataVis_1, EarthFilled, Flow, Search, Tools, View, type CarbonIconType } from '@carbon/icons-react';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { api, errorText, type Template, type Workspace } from '../api';
 import { byPurpose, DEPTH_MEANS, familiesOf, firstOf, fits, hintOf, isTarget, usual, workspaceName, type Family } from '../model/launch';
 import { spoken } from '../model/library';
-import { Button, Dialog, Segments } from './kit';
+import { Button, Dialog, Segments, Select } from './kit';
 import { Field, Item } from './library/common';
 import { Loading } from './turns';
 
@@ -68,6 +68,7 @@ const LaunchForm: React.FC<LaunchProps> = ({ launch, workspaces, onStarted, onCl
     const [target, setTarget] = useState('');
     const [values, setValues] = useState<Record<string, string>>({});
     const [where, setWhere] = useState(launch.into ?? NEW);
+    const [named, setNamed] = useState<string | null>(null);
     const [error, setError] = useState('');
     const [busy, setBusy] = useState(false);
     const targetBox = useRef<HTMLInputElement>(null);
@@ -92,7 +93,9 @@ const LaunchForm: React.FC<LaunchProps> = ({ launch, workspaces, onStarted, onCl
     const hint = hintOf(family?.id ?? '');
     const better = family && wantsTarget && !family.id.startsWith('custom:') ? families.find((f) => f.id === fits(target) && SURE.includes(f.id) && f.id !== family.id && !SAME.some((s) => s.includes(f.id) && s.includes(family.id))) : undefined;
     const canStart = !!template && !busy && (!wantsTarget || !!target.trim()) && others.every((v) => values[v]?.trim());
-    const newName = workspaceName(wantsTarget ? target : '', family?.name ?? '');
+    // Follows the target until it is given by hand.
+    const suggested = workspaceName(wantsTarget ? target : '', family?.name ?? '');
+    const newName = named?.trim() || suggested;
     const pick = (f: Family) => {
         setPicked(f.id);
         setVariant('');
@@ -164,12 +167,18 @@ const LaunchForm: React.FC<LaunchProps> = ({ launch, workspaces, onStarted, onCl
                                 {DEPTH_MEANS[shown.label] && <small className="faint">{DEPTH_MEANS[shown.label]}</small>}
                             </div>
                         )}
-                        <Field label="Runs in" note={where === NEW ? 'Its tasks, findings and files are kept together there.' : undefined}>
-                            <select value={where} disabled={busy} onChange={(e) => setWhere(e.target.value)}>
-                                <option value={NEW}>New workspace: {newName}</option>
-                                {workspaces.map((w) => <option key={w.id} value={w.id}>{w.name || 'Untitled workspace'}</option>)}
-                            </select>
-                        </Field>
+                        <div className="field">
+                            <span>Workspace</span>
+                            <Select
+                                label="Workspace" value={where} disabled={busy} onChange={setWhere}
+                                groups={[
+                                    { options: [{ value: NEW, label: 'New workspace', icon: <Add size={16} /> }] },
+                                    { label: 'Your workspaces', options: workspaces.map((w) => ({ value: w.id, label: w.name || 'Untitled workspace' })) },
+                                ]}
+                            />
+                            {where !== NEW && <small className="faint">It runs beside what is there already.</small>}
+                        </div>
+                        {where === NEW && <Field label="Name of the new workspace" note="The tasks, findings and files of this run are kept together there."><input spellCheck={false} autoComplete="off" disabled={busy} placeholder={suggested} value={named ?? suggested} onChange={(e) => setNamed(e.target.value)} /></Field>}
                         {hint.needs && <p className="noted">{hint.needs}</p>}
                         {error && <p className="noted noted--error" role="alert">{error}</p>}
                     </div>

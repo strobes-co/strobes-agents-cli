@@ -3,7 +3,7 @@
 import { TrashCan } from '@carbon/icons-react';
 import React, { useEffect, useState } from 'react';
 import { api, errorText, type LookedAt, type ModelServer } from '../api';
-import { Button, Dialog, IconButton, Spinner } from './kit';
+import { Button, Dialog, IconButton, Select, Spinner } from './kit';
 import { useToasts } from './toasts';
 
 /** Said to the window, for the model menu to look again. */
@@ -81,7 +81,7 @@ export const AddModelServer: React.FC<{ open: boolean; onClose: () => void; onAd
                     <label className="field">
                         <span>Model</span>
                         {found.models.length > 0 ? (
-                            <select value={model} disabled={busy} onChange={(e) => { setModel(e.target.value); setError(''); }}>{found.models.map((m) => <option key={m.model} value={m.model}>{m.model}</option>)}</select>
+                            <Select label="Model" value={model} disabled={busy} onChange={(m) => { setModel(m); setError(''); }} groups={[{ options: found.models.map((m) => ({ value: m.model, label: m.model })) }]} />
                         ) : (
                             <input autoComplete="off" spellCheck={false} placeholder="As the server calls it" value={model} disabled={busy} onChange={(e) => setModel(e.target.value)} />
                         )}

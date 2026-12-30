@@ -4,7 +4,7 @@ import { Add, ArrowDown, ArrowUp, Copy, Flow, TrashCan } from '@carbon/icons-rea
 import React, { useCallback, useEffect, useState } from 'react';
 import { api, errorText, type Template } from '../../api';
 import { finished, missingIn, move, newPhase, newTask, newWorkflow, spoken, variablesIn, type PhaseSpec, type TaskSpec, type WorkflowSpec } from '../../model/library';
-import { Button, Confirm, IconButton, Segments, Spinner, type Ask } from '../kit';
+import { Button, Confirm, IconButton, Segments, Select, Spinner, type Ask } from '../kit';
 import { familiesOf, usual } from '../../model/launch';
 import { forgetTemplates } from '../launcher';
 import { useToasts } from '../toasts';
@@ -32,11 +32,13 @@ const TaskForm: React.FC<{ task: TaskSpec; agents: Agent[]; onChange: (t: TaskSp
             {kind === 'agent' ? (
                 <>
                     <textarea aria-label="Instructions" rows={4} placeholder="How to do it, and what to leave behind. Use {target} for what the run is asked for." value={task.instructions} onChange={(e) => onChange({ ...task, instructions: e.target.value })} />
-                    <select aria-label="Agent" value={task.agent_type ?? ''} onChange={(e) => onChange({ ...task, agent_type: e.target.value || undefined })}>
-                        <option value="">Any fitting agent</option>
-                        {!isKnown && <option value={task.agent_type}>{spoken(task.agent_type!)}</option>}
-                        {agents.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
-                    </select>
+                    <Select<string>
+                        label="Agent" value={task.agent_type ?? ''} onChange={(a) => onChange({ ...task, agent_type: a || undefined })}
+                        groups={[
+                            { options: [{ value: '', label: 'Any fitting agent' }, ...(isKnown ? [] : [{ value: task.agent_type!, label: spoken(task.agent_type!) }])] },
+                            { options: agents.map((a) => ({ value: a.id, label: a.name })) },
+                        ]}
+                    />
                 </>
             ) : <p className="faint">{kind === 'command' ? 'Runs a command.' : 'Runs a scan.'} It is kept as it is.</p>}
         </div>

@@ -5,7 +5,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { api, errorText, type McpServer } from '../api';
 import { isFilled, MARKET, RETURN_ADDRESS, startValues, type MarketItem, type Way } from '../model/market';
 import { CopyButton } from './code';
-import { Button, Dialog, Segments, Spinner, Switch } from './kit';
+import { Button, Dialog, Segments, Select, Spinner, Switch } from './kit';
 import { MarketLogo } from './market-logos';
 import { useToasts } from './toasts';
 
@@ -102,7 +102,7 @@ const Connect: React.FC<{ item: MarketItem | null; isAdded: boolean; onClose: ()
                     <label key={f.key} className="field">
                         <span>{f.label}{f.isOptional && ' (optional)'}</span>
                         {f.options ? (
-                            <select value={values[f.key] ?? ''} disabled={busy} onChange={(e) => set(f.key, e.target.value)}>{f.options.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}</select>
+                            <Select label={f.label} value={values[f.key] ?? ''} disabled={busy} onChange={(v) => set(f.key, v)} groups={[{ options: f.options }]} />
                         ) : (
                             <input type={f.isSecret ? 'password' : 'text'} autoComplete="off" spellCheck={false} disabled={busy} placeholder={f.placeholder} value={values[f.key] ?? ''} onChange={(e) => set(f.key, e.target.value)} />
                         )}

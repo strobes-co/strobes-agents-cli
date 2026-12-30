@@ -1,6 +1,6 @@
 /** The app's own small controls: buttons, tooltips, menus, dialogs, icons of state. */
 
-import { Checkmark, CheckmarkOutline, ChevronLeft, ChevronRight, CircleDash, ErrorFilled, StopOutline, WarningAltFilled } from '@carbon/icons-react';
+import { Checkmark, CheckmarkOutline, ChevronDown, ChevronLeft, ChevronRight, CircleDash, ErrorFilled, StopOutline, WarningAltFilled } from '@carbon/icons-react';
 import { AnimatePresence, motion } from 'motion/react';
 import React, { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
@@ -170,6 +170,7 @@ interface MenuProps {
     groups: OptionGroup<any>[];
     align?: 'start' | 'end';
     className?: string;
+    disabled?: boolean;
     /** Shows a search field over long lists. */
     search?: string;
     /** A second, short choice under the list; picking in it keeps the menu open. */
@@ -178,7 +179,7 @@ interface MenuProps {
     footer?: { label: string; value: string; options: { value: string; label: string }[]; onPick: (value: string) => void };
 }
 
-export const Menu: React.FC<MenuProps> = ({ label, trigger, groups, align = 'start', className, search, note, footer }) => {
+export const Menu: React.FC<MenuProps> = ({ label, trigger, groups, align = 'start', className, disabled, search, note, footer }) => {
     const [at, setAt] = useState<{ x: number; y: number; up: boolean; width: number } | null>(null);
     const [query, setQuery] = useState('');
     const button = useRef<HTMLButtonElement>(null);
@@ -217,7 +218,7 @@ export const Menu: React.FC<MenuProps> = ({ label, trigger, groups, align = 'sta
     const needle = query.trim().toLowerCase();
     return (
         <>
-            <button ref={button} type="button" className={cx('menu-btn', className)} aria-label={label} aria-haspopup="menu" aria-expanded={isOpen} aria-controls={id} onClick={() => (isOpen ? close() : open())}>
+            <button ref={button} type="button" className={cx('menu-btn', className)} aria-label={label} aria-haspopup="menu" aria-expanded={isOpen} aria-controls={id} disabled={disabled} onClick={() => (isOpen ? close() : open())} onKeyDown={(e) => { if (!isOpen && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) { e.preventDefault(); open(); } }}>
                 {trigger}
             </button>
             {createPortal(
@@ -231,6 +232,7 @@ export const Menu: React.FC<MenuProps> = ({ label, trigger, groups, align = 'sta
                                     [align === 'end' ? 'right' : 'left']: at.x,
                                     [at.up ? 'bottom' : 'top']: at.y,
                                     minWidth: Math.max(200, at.width),
+                                    maxWidth: Math.max(400, at.width),
                                     transformOrigin: `${align === 'end' ? 'right' : 'left'} ${at.up ? 'bottom' : 'top'}`,
                                 }}
                                 initial={{ opacity: 0, y: at.up ? 4 : -4 }}
@@ -284,6 +286,33 @@ export const Menu: React.FC<MenuProps> = ({ label, trigger, groups, align = 'sta
                 document.body,
             )}
         </>
+    );
+};
+
+// ---- Select ----
+
+/** Longer than this, it can be searched. */
+const SEARCHED_FROM = 10;
+
+/** One of a list, in a form. Groups have a line between them, and may have a name. */
+export const Select = <T extends string | number>({ label, value, groups, disabled, onChange }: {
+    label: string;
+    value: T;
+    groups: { label?: string; options: Option<T>[] }[];
+    disabled?: boolean;
+    onChange: (value: T) => void;
+}) => {
+    const all = groups.flatMap((g) => g.options);
+    const now = all.find((o) => o.value === value);
+    return (
+        <Menu
+            label={label}
+            className="menu-btn--field"
+            disabled={disabled}
+            search={all.length > SEARCHED_FROM ? 'Search' : undefined}
+            trigger={<><span>{now?.label ?? 'Choose one'}</span><ChevronDown size={16} /></>}
+            groups={groups.map((g) => ({ ...g, value, onPick: onChange }))}
+        />
     );
 };
 
