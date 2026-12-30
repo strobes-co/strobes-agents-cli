@@ -143,6 +143,7 @@ kbd { margin-inline-start: 8px; color: var(--text-3); font: inherit; }
 .menu--context { min-width: 200px; }
 .menu [role='menuitemradio'], .menu [role='menuitem'] { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 32px; padding: 6px 16px; color: var(--text-2); transition: background-color 70ms; }
 .menu [role='menuitemradio']:hover, .menu [role='menuitemradio']:focus, .menu [role='menuitem']:hover, .menu [role='menuitem']:focus { color: var(--text); background: var(--cds-layer-hover-01); outline: 0; }
+.menu [role='menuitemradio']:disabled { color: var(--text-3); background: none; }
 .menu [role='menuitemradio'][aria-checked='true'] { color: var(--text); background: var(--cds-layer-selected-01); }
 .menu [role='menuitemradio'] > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .menu small { display: block; color: var(--text-3); }

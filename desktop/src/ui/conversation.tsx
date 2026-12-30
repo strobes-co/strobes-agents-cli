@@ -192,7 +192,7 @@ const Conversation: React.FC<ConversationProps> = ({
                     )}
                     {waitsForSaved && sent && <motion.div className="bubble bubble--user" initial={{ opacity: 0, y: 14 }} animate={{ opacity: 1, y: 0 }} transition={move}><p>{sent.text}</p></motion.div>}
                     {(loaded || sent) && isRunning && !lastIsAgent && <motion.div className="turn" initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ delay: 0.15 }}><AgentHead state={state} /></motion.div>}
-                    {isWaiting && <Waiting key={waitsFor} what={waitsFor} since={waitsForSaved ? 0 : data.heardAt} />}
+                    {isWaiting && <Waiting key={waitsFor} what={waitsFor} fact={data.waitsText} since={waitsForSaved ? 0 : data.heardAt} />}
                     {writing.map((l, i) => <Writing key={i} text={l.text} onGrow={toEnd} />)}
                     {thinking && isRunning && <Thinking text={thinking.text} onGrow={toEnd} />}
                     {loaded && turns.length === 0 && !isRunning && !sent && !error && !paused && <p className="noted">{state === 'waiting' ? 'This task is paused. The server doesn’t say why.' : 'Nothing has been said here yet.'}</p>}
@@ -258,8 +258,10 @@ const PausedRun: React.FC<{ threadId: string; paused: Paused; onResumed: () => v
             <PauseFilled size={16} />
             <p>
                 <strong>Paused{shortAge(paused.at) && shortAge(paused.at) !== 'now' ? ` ${shortAge(paused.at)} ago` : ''}.</strong>{' '}
-                {silent ? `Nothing came from the agent for ${silent} minute${silent === 1 ? '' : 's'}, so the server stopped it. ` : 'The server stopped it. '}
-                It hasn’t asked you anything. Resume to go on from where it was.
+                {paused.message ? paused.message.replace(/^Paused: /, '').replace(/^./, (c) => c.toUpperCase()) : <>
+                    {silent ? `Nothing came from the agent for ${silent} minute${silent === 1 ? '' : 's'}, so the server stopped it. ` : 'The server stopped it. '}
+                    It hasn’t asked you anything. Resume to go on from where it was.
+                </>}
             </p>
             <Button look="line" onClick={() => void api.openTaskOnWeb(threadId).catch(fail)}>Open on the web</Button>
             <Button look="solid" disabled={isResuming} onClick={() => void resume()}>{isResuming && <Spinner />}{isResuming ? 'Resuming' : 'Resume'}</Button>

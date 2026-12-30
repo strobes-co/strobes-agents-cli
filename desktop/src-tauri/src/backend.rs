@@ -10,7 +10,7 @@ use strobes_core::api::ApiClient;
 use strobes_core::auth::{DeviceLogin, Poll};
 use strobes_core::config::{Config, Profile};
 use strobes_core::pulse::{self, ConnectOptions, PulseHandle};
-use strobes_core::{jobs, pack, wsync};
+use strobes_core::{local_models, jobs, pack, wsync};
 use tokio::sync::mpsc;
 
 use crate::chats::{Chats, Sink, Target};
@@ -66,6 +66,8 @@ impl Active {
 
 pub struct Backend {
     active: RwLock<Active>,
+    /// Answers for the models on this computer, for whoever is signed in.
+    serving: Mutex<Option<(Profile, Arc<local_models::Serving>)>>,
     login: Mutex<Option<DeviceLogin>>,
     pub chats: Arc<Chats>,
     /// One upload at a time: each looks for a free name first.
@@ -233,7 +235,7 @@ impl Backend {
     }
 
     pub fn with_profile(sink: Arc<dyn Sink>, name: String, profile: Profile) -> Self {
-        Self { active: RwLock::new(Active::new(name, profile)), login: Mutex::new(None), chats: Chats::new(sink), uploading: Default::default() }
+        Self { active: RwLock::new(Active::new(name, profile)), serving: Mutex::new(None), login: Mutex::new(None), chats: Chats::new(sink), uploading: Default::default() }
     }
 
     fn profile(&self) -> Profile {
@@ -252,8 +254,58 @@ impl Backend {
     fn switch(&self, name: &str) -> SessionInfo {
         let profile = Config::load().profile_for(name);
         *self.active.write().unwrap_or_else(|e| e.into_inner()) = Active::new(name.to_string(), profile);
+        // Nothing goes on answering for the one before.
+        *self.serving.lock().unwrap_or_else(|e| e.into_inner()) = None;
         session::remember(name);
         self.session()
+    }
+
+    // ---- Models on this computer ----
+
+    /// Starts to answer for them, if that isn't going on.
+    pub fn serve_models(&self) -> Res<Arc<local_models::Serving>> {
+        self.api()?;
+        let profile = self.profile();
+        let mut serving = self.serving.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((of, s)) = serving.as_ref() {
+            if *of == profile {
+                return Ok(s.clone());
+            }
+        }
+        let s = Arc::new(local_models::Serving::start(profile.clone()));
+        *serving = Some((profile, s.clone()));
+        Ok(s)
+    }
+
+    /// What there is, with the id of those picked before. Those that aren't there
+    /// now stay in it: a task on one must not go to another model unnoticed.
+    pub async fn local_models(&self) -> Res<Vec<Value>> {
+        let (api, serving) = (self.api()?, self.serve_models()?);
+        let (found, picked) = tokio::join!(local_models::find(), serving.picked(&api));
+        let mut picked = match picked {
+            Ok(p) => p,
+            // A server older than this.
+            Err(e) if e.to_string().contains("404") => return Ok(Vec::new()),
+            Err(e) => return Err(text(e)),
+        };
+        let mut all: Vec<Value> = found
+            .iter()
+            .map(|m| json!({"name": m.name, "id": picked.remove(&m.name).map(|p| p.id), "runner": m.runner, "problem": m.problem}))
+            .collect();
+        let mut gone: Vec<_> = picked.into_iter().collect();
+        gone.sort_by(|a, b| a.0.cmp(&b.0));
+        all.extend(gone.into_iter().map(|(name, p)| json!({"name": name, "id": p.id, "runner": null, "problem": "Not running. Start Ollama or LM Studio to use it."})));
+        Ok(all)
+    }
+
+    pub async fn use_local_model(&self, name: &str) -> Res<i64> {
+        let (api, serving) = (self.api()?, self.serve_models()?);
+        let picked = local_models::pick(&api, name).await.map_err(|e| {
+            let e = text(e);
+            if e.contains("404") { "Your Strobes server needs an update before agents can use models on your computer.".into() } else { e }
+        })?;
+        serving.add(name, picked);
+        Ok(picked.id)
     }
 
     // ---- Session ----

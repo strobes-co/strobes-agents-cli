@@ -38,6 +38,7 @@ flate2 = "1.1.9"
 tar = "0.4.46"
 sha2 = "0.11.0"
 libc = "0.2.189"
+sysinfo = { version = "0.33", default-features = false, features = ["system"] }
 aws-sdk-ecr = "1"
 aws-config = "1"
 aws-credential-types = "1"

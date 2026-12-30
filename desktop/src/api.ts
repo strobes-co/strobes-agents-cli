@@ -125,6 +125,15 @@ export interface Model {
     name: string;
 }
 
+/** One on this computer; it has an id once it was picked. */
+export interface LocalModel {
+    name: string;
+    id: number | null;
+    runner: 'ollama' | 'lmstudio' | null;
+    /** Why agents can't run on it now. */
+    problem: string | null;
+}
+
 /** A run that is going, anywhere in the organization. */
 export interface Run {
     thread_id: string;
@@ -364,7 +373,7 @@ export interface SavedEvent {
 export type ChatEvent = { threadId: string } & (
     | { kind: 'text'; thinking: boolean; taskId: string | null; text: string }
     | { kind: 'changed' | 'connected' | 'reconnecting' | 'detached' }
-    | { kind: 'error'; message: string }
+    | { kind: 'error' | 'waiting'; message: string }
     | { kind: 'finished'; status: string }
 );
 
@@ -396,6 +405,8 @@ export const api = {
     approvals: (ws: string) => list<Approval[]>('approvals', ws),
     credits: (ws: string) => list<Credits>('credits', ws),
     workflow: (ws: string) => list<Workflow | null>('workflow', ws),
+    localModels: () => invoke<LocalModel[]>('local_models'),
+    useLocalModel: (name: string) => invoke<number>('use_local_model', { name }),
     models: () => list<{ default_id: number | null; models: Model[] }>('models'),
     runs: () => list<{ runs: Run[] }>('runs').then((r) => r.runs),
     recent: () => list<Thread[]>('recent'),

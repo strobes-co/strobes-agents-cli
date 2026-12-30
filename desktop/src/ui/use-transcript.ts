@@ -22,6 +22,8 @@ export interface Conversation extends Transcript {
     firstWords: string;
     /** When something was last heard of it, in ms. */
     heardAt: number;
+    /** What the run says it waits for, like this computer's model. */
+    waitsText: string;
     live: LiveText[];
     loaded: boolean;
     error: string;
@@ -67,6 +69,7 @@ export function useTranscript(threadId: string, isRunning: boolean): Conversatio
     const [running, setRunning] = useState<boolean | null>(() => (started.has(threadId) ? true : null));
     const [firstWords] = useState(() => started.get(threadId) ?? '');
     const [spokeAt, setSpokeAt] = useState(0);
+    const [waitsText, setWaitsText] = useState('');
     const [reconnecting, setReconnecting] = useState(false);
     const eventsRef = useRef<EventMap>(events);
     const reading = useRef(false);
@@ -133,13 +136,16 @@ export function useTranscript(threadId: string, isRunning: boolean): Conversatio
                 window.clearTimeout(clearing);
                 setRunning(true);
                 setSpokeAt(Date.now());
+                setWaitsText('');
                 setLive((l) => appendLive(l, { taskId: e.taskId ?? '', thinking: e.thinking, text: e.text }));
             } else if (e.kind === 'changed') soon();
+            else if (e.kind === 'waiting') setWaitsText(e.message);
             else if (e.kind === 'connected') setReconnecting(false);
             else if (e.kind === 'reconnecting') setReconnecting(true);
             else if (e.kind === 'error') setRunError(e.message);
             else if (e.kind === 'finished') {
                 setRunning(false);
+                setWaitsText('');
                 soon();
                 // Whatever is left was saved in another form, or never will be.
                 window.clearTimeout(clearing);
@@ -168,5 +174,5 @@ export function useTranscript(threadId: string, isRunning: boolean): Conversatio
         refresh();
     }, [refresh]);
     const clearRefusal = useCallback(() => setRunError(''), []);
-    return { ...transcript, firstWords, heardAt, live, loaded, error: runError || readError, refused: runError !== '', running, reconnecting, refresh, markRunning, clearRefusal };
+    return { ...transcript, firstWords, heardAt, waitsText, live, loaded, error: runError || readError, refused: runError !== '', running, reconnecting, refresh, markRunning, clearRefusal };
 }

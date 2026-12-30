@@ -10,6 +10,7 @@ pub mod config;
 pub mod hooks;
 pub mod jobs;
 pub mod local;
+pub mod local_models;
 pub mod mcp;
 pub mod mcp_auth;
 pub mod own_tools;

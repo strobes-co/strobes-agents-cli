@@ -3,7 +3,7 @@
 import { Add, ChevronDown, Close, Document, Send, StopFilledAlt } from '@carbon/icons-react';
 import { AnimatePresence, motion } from 'motion/react';
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { api, type Model, type RunOptions } from '../api';
+import { api, type LocalModel, type Model, type RunOptions } from '../api';
 import { useAsksApprovals } from './approvals';
 import { IconButton, Menu, Spinner, Switch, Tip } from './kit';
 import { move, pop } from './motion';
@@ -18,6 +18,8 @@ const EFFORT_LABEL: Record<string, string> = { low: 'Low', medium: 'Medium', hig
 const SAI = 46;
 /** The organization's own models are numbered from here. */
 const CUSTOM_FROM = 1000;
+const LOCAL_MS = 15_000;
+const plainName = (name: string) => name.replace(/:latest$/, '');
 const MAX_FILE = 25 * 1024 * 1024;
 
 function saved(): RunOptions {
@@ -60,6 +62,10 @@ const Composer: React.FC<ComposerProps> = ({ workspaceId, text, onText, placehol
     const { fail } = useToasts();
     const [run, setRun] = useState<RunOptions>(saved);
     const [models, setModels] = useState<Model[]>([]);
+    /** Those on this computer; null until known. */
+    const [local, setLocal] = useState<LocalModel[] | null>(null);
+    /** Being loaded to see how much it can read here. */
+    const [preparing, setPreparing] = useState('');
     const [defaultId, setDefaultId] = useState<number | null>(null);
     const [files, setFiles] = useState<Attached[]>([]);
     const [isSending, setIsSending] = useState(false);
@@ -76,6 +82,17 @@ const Composer: React.FC<ComposerProps> = ({ workspaceId, text, onText, placehol
                 setDefaultId(m.default_id);
             })
             .catch(() => undefined);
+    }, []);
+    // They come and go with Ollama being started and stopped.
+    useEffect(() => {
+        const look = () => void (document.hidden || api.localModels().then(setLocal, () => undefined));
+        look();
+        const timer = window.setInterval(look, LOCAL_MS);
+        window.addEventListener('focus', look);
+        return () => {
+            window.clearInterval(timer);
+            window.removeEventListener('focus', look);
+        };
     }, []);
 
     // Grows with its text; the stylesheet caps it.
@@ -111,10 +128,12 @@ const Composer: React.FC<ComposerProps> = ({ workspaceId, text, onText, placehol
         });
     };
 
-    // A model of another organization would be refused.
-    const model = models.length === 0 || models.some((m) => m.id === run.model) ? run.model : null;
+    // A model of another organization would be refused. One that may be on this
+    // computer is kept until that is known: the task must not go elsewhere.
+    const isMaybeLocal = local === null && (run.model ?? 0) >= CUSTOM_FROM;
+    const model = models.length === 0 || isMaybeLocal || models.some((m) => m.id === run.model) || local?.some((m) => m.id === run.model) ? run.model : null;
     const isUploading = files.some((f) => !f.path);
-    const canSend = !!text.trim() && !isSending && !isUploading;
+    const canSend = !!text.trim() && !isSending && !isUploading && !preparing;
     const send = async () => {
         if (!canSend) return;
         sentAt.current = performance.now();
@@ -129,11 +148,34 @@ const Composer: React.FC<ComposerProps> = ({ workspaceId, text, onText, placehol
     };
     const showsStop = !!onStop && !text.trim() && !isSending;
     const defaultModel = models.find((m) => m.id === defaultId);
-    const current = models.find((m) => m.id === model) ?? defaultModel;
+    const here = local?.find((m) => m.id !== null && m.id === model);
+    const current = here ? { id: here.id!, name: plainName(here.name) } : models.find((m) => m.id === model) ?? (model === null ? defaultModel : undefined);
     // Ours first, then the rest as the server orders them.
     const option = (m: Model) => ({ value: m.id, label: m.name, hint: m.id === defaultId ? 'Your organization’s default' : undefined, icon: <ModelIcon id={m.id} name={m.name} /> });
     const builtIn = models.filter((m) => m.id < CUSTOM_FROM).sort((a, b) => Number(b.id === SAI) - Number(a.id === SAI)).map(option);
     const custom = models.filter((m) => m.id >= CUSTOM_FROM).map(option);
+    const own = (local ?? []).map((m) => ({
+        value: m.id ?? m.name, label: plainName(m.name), icon: <ModelIcon id={0} name={m.name} />, isOff: !!m.problem && (m.id === null || m.id !== model),
+        hint: m.problem ?? (m.runner === 'ollama' ? 'Ollama' : 'LM Studio'),
+    }));
+    const pickLocal = async (picked: number | string) => {
+        const m = local?.find((x) => (x.id ?? x.name) === picked);
+        if (!m || preparing) return;
+        setPreparing(m.name);
+        try {
+            const id = await api.useLocalModel(m.name);
+            setLocal((all) => all?.map((x) => (x.name === m.name ? { ...x, id } : x)) ?? null);
+            setRun((now) => {
+                const next = { ...now, model: id };
+                localStorage.setItem(KEY, JSON.stringify(next));
+                return next;
+            });
+        } catch (e) {
+            fail(e);
+        } finally {
+            setPreparing('');
+        }
+    };
     // The default is kept as such, so it follows when the organization changes it.
     const pickModel = (m: number) => choose({ ...run, model: m === defaultId ? null : m });
 
@@ -201,8 +243,9 @@ const Composer: React.FC<ComposerProps> = ({ workspaceId, text, onText, placehol
                     <Menu
                         label="Model and effort"
                         align="end"
-                        trigger={<>{current && <ModelIcon id={current.id} name={current.name} size={14} />}{current?.name ?? 'Default model'}{run.effort && <em>{EFFORT_LABEL[run.effort]}</em>}<ChevronDown size={16} /></>}
+                        trigger={preparing ? <><Spinner size={14} />Getting {plainName(preparing)} ready</> : <>{current && <ModelIcon id={current.id} name={current.name} size={14} />}{current?.name ?? (model === null ? 'Default model' : 'Your model')}{run.effort && <em>{EFFORT_LABEL[run.effort]}</em>}<ChevronDown size={16} /></>}
                         groups={[
+                            { label: 'On this computer', value: here?.id, options: own, onPick: (m: number | string) => void pickLocal(m) },
                             { label: 'Models', value: current?.id, options: builtIn, onPick: pickModel },
                             { label: 'Your models', value: current?.id, options: custom, onPick: pickModel },
                         ]}

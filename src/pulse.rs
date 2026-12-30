@@ -185,7 +185,7 @@ impl PulseHandle {
 /// whole app freezing — only Ctrl+C got you out.
 const DIAL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
 
-async fn dial_ws(
+pub(crate) async fn dial_ws(
     url: &str,
     profile: &Profile,
 ) -> Result<tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>>

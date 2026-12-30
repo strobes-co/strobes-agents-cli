@@ -50,6 +50,8 @@ export interface Paused {
     at: string | null;
     /** How long nothing was heard of it, when that is why. */
     silentMinutes?: number;
+    /** Why, in the server's words, when it is something else. */
+    message?: string;
 }
 
 export interface Transcript {
@@ -254,7 +256,7 @@ export function buildTranscript(events: EventMap): Transcript {
             const metrics = (p.metrics ?? {}) as Record<string, unknown>;
             // Paused for an answer, it goes on with the answer.
             const isPaused = p.status === 'interrupted' && metrics.paused_reason === 'stale' && !!e.runId;
-            paused = isPaused ? { runId: e.runId!, at: str(metrics.paused_at) || e.ts, silentMinutes: num(metrics.silent_minutes) } : undefined;
+            paused = isPaused ? { runId: e.runId!, at: str(metrics.paused_at) || e.ts, silentMinutes: num(metrics.silent_minutes), ...(str(metrics.paused_message) && { message: str(metrics.paused_message) }) } : undefined;
             // Nothing goes on after its run: a call without an answer was cut off.
             tools.forEach((t) => {
                 if (t.state === 'running') t.state = 'failed';

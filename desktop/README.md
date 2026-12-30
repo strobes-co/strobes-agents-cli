@@ -69,6 +69,14 @@ secrets of the repository, for the workflow), and
   version. Hosted servers can sign people in through the browser (`src/mcp_auth.rs`
   of the CLI; `strobes mcp login <name>`); tokens are kept in `mcp-auth.json`,
   readable by the user only, and sent only to the address they were given for.
+- **Models on this computer** (Ollama, LM Studio) are in the model menu, and agents run
+  on them for no credits. The server can't reach this computer, so the app keeps a
+  connection open to it and asks the model itself (`src/local_models.rs` of the CLI);
+  there is no address, key or port to set up. The first time one is picked it is loaded
+  to find the most it can read at once here; agents need 64k tokens. A task on such a
+  model calls no other: while this computer is away it waits ten minutes, then pauses
+  to be resumed. Only the person who picked it can use it. What agents read and write
+  still passes through the server.
 - **HTTP history** is one list: what this computer recorded, from
   `homes/<workspace>/.strobes/evidence/http_history.jsonl`, and the workspace's shared
   table. Every browser in the app is recorded, whoever drives it

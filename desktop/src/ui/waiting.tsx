@@ -24,7 +24,8 @@ const FACT: Record<WaitsFor, string> = {
     results: 'That step is done and the model has its results. Nothing back from it yet.',
 };
 
-const Waiting: React.FC<{ what: WaitsFor; since: number }> = ({ what, since }) => {
+/** `fact` is what the run itself says it waits for. */
+const Waiting: React.FC<{ what: WaitsFor; since: number; fact?: string }> = ({ what, since, fact }) => {
     const [first] = useState(() => ({ at: Date.now(), word: Math.floor(Math.random() * WORDS.length) }));
     const [now, setNow] = useState(first.at);
     useEffect(() => {
@@ -43,9 +44,9 @@ const Waiting: React.FC<{ what: WaitsFor; since: number }> = ({ what, since }) =
                 <span key={word} className="waiting__word" aria-hidden><span className="shimmer">{word}…</span></span>
                 {waited >= LONG_MS && <time aria-hidden>{duration(waited / 1000)}</time>}
             </p>
-            {(what === 'plan' || what === 'start' || waited >= LONG_MS) && (
+            {(fact || what === 'plan' || what === 'start' || waited >= LONG_MS) && (
                 <p className="waiting__fact" role="status">
-                    {isStalled ? 'Nothing heard for a while. The model may be slow or not answering. You can keep waiting, or stop and try another model.' : FACT[what]}
+                    {fact ? fact : isStalled ? 'Nothing heard for a while. The model may be slow or not answering. You can keep waiting, or stop and try another model.' : FACT[what]}
                 </p>
             )}
         </div>

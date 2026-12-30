@@ -151,6 +151,8 @@ export interface Option<T> {
     label: string;
     hint?: string;
     icon?: React.ReactNode;
+    /** Shown with its hint, but can't be picked. */
+    isOff?: boolean;
 }
 
 export interface OptionGroup<T> {
@@ -208,7 +210,7 @@ export const Menu: React.FC<MenuProps> = ({ label, trigger, groups, align = 'sta
         }
         if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
         e.preventDefault();
-        const items = [...(list.current?.querySelectorAll<HTMLElement>('[role="menuitemradio"]') ?? [])];
+        const items = [...(list.current?.querySelectorAll<HTMLElement>('[role="menuitemradio"]:not(:disabled)') ?? [])];
         const now = items.indexOf(document.activeElement as HTMLElement);
         items[(now + (e.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length]?.focus();
     };
@@ -252,6 +254,7 @@ export const Menu: React.FC<MenuProps> = ({ label, trigger, groups, align = 'sta
                                                         type="button"
                                                         role="menuitemradio"
                                                         aria-checked={o.value === g.value}
+                                                        disabled={o.isOff}
                                                         onPointerMove={(e) => !search && e.currentTarget.focus({ preventScroll: true })}
                                                         onClick={() => {
                                                             close();

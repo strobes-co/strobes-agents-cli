@@ -39,6 +39,9 @@ pub enum ChatEvent {
     Text { thinking: bool, task_id: Option<String>, text: String },
     /// New saved events are there to be read.
     Changed,
+    /// What the run waits for before it can go on; empty once it does.
+    #[serde(rename_all = "camelCase")]
+    Waiting { message: String },
     Connected,
     Reconnecting,
     #[serde(rename_all = "camelCase")]
@@ -493,6 +496,8 @@ fn page_event(frame: &Value) -> Option<ChatEvent> {
         // The command as it runs here is in the Commands list.
         "tool" if s(b, "status").as_deref() == Some("local_execute") => None,
         "system" if matches!(s(b, "type").as_deref(), Some("credit.update" | "context.usage")) => None,
+        "system" if b["type"] == "model.waiting" => Some(ChatEvent::Waiting { message: s(b, "message")? }),
+        "system" if b["type"] == "model.ready" => Some(ChatEvent::Waiting { message: String::new() }),
         _ => Some(ChatEvent::Changed),
     }
 }
@@ -523,6 +528,8 @@ mod tests {
         assert_eq!(page_event(&token), Some(ChatEvent::Text { thinking: false, task_id: None, text: "Hi".into() }));
         let local = json!({"type": "tool", "data": {"status": "local_execute", "internal": true}});
         assert_eq!(page_event(&local), None);
+        let waits = json!({"type": "system", "data": {"type": "model.waiting", "message": "Start it"}});
+        assert_eq!(page_event(&waits), Some(ChatEvent::Waiting { message: "Start it".into() }));
         assert_eq!(page_event(&json!({"type": "tool", "data": {"status": "output"}})), Some(ChatEvent::Changed));
     }
 

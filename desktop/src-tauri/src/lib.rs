@@ -424,6 +424,18 @@ fn proxy_certificate() -> Res<String> {
     proxy::save_certificate()
 }
 
+/// The models on this computer agents could run on.
+#[tauri::command]
+async fn local_models(app: App<'_>) -> Res<Vec<Value>> {
+    app.local_models().await
+}
+
+/// Gives the id to pick it by.
+#[tauri::command]
+async fn use_local_model(app: App<'_>, name: String) -> Res<i64> {
+    app.use_local_model(&name).await
+}
+
 /// See `library::Ask` for what there is.
 #[tauri::command]
 async fn library(app: App<'_>, ask: library::Ask) -> Res<Value> {
@@ -725,6 +737,9 @@ pub fn run() {
             let backend = Arc::new(Backend::new(sink));
             app.manage(backend.clone());
             tauri::async_runtime::spawn(recorder::watch_all());
+            // Tasks started earlier may be on a model here.
+            let own = backend.clone();
+            tauri::async_runtime::spawn(async move { own.serve_models().map(drop) });
             android::offer_to_agents(move || backend.client());
             // The user's MCP servers, offered to the agent as in the terminal.
             tauri::async_runtime::spawn(async { strobes_core::mcp::start_all() });
@@ -794,6 +809,8 @@ pub fn run() {
             browser_show,
             browser_close,
             library,
+            local_models,
+            use_local_model,
             history_page,
             proxy_status,
             proxy_start,

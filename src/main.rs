@@ -2355,7 +2355,9 @@ async fn cmd_send(
     }
 
     let (tx, mut rx) = mpsc::unbounded_channel::<pulse::AppEvent>();
-    let handle = pulse::connect(p, &thread_id, tx, model, reasoning.clone()).await?;
+    // This run's workspace, not the one kept as the default.
+    let here = config::Profile { workspace_id: workspace_id.clone(), ..p.clone() };
+    let handle = pulse::connect(&here, &thread_id, tx, model, reasoning.clone()).await?;
     handle.send_user_message(&message);
 
     let json_mode = output_fmt == "json";
