@@ -219,7 +219,7 @@ fn slim(mut e: Value) -> Option<Value> {
 
 fn old_server(e: anyhow::Error) -> String {
     let e = text(e);
-    if e.contains("404") { "Your Strobes server needs an update before agents can use models on your computer.".into() } else { e }
+    if e.starts_with("HTTP 404") { "Your Strobes server needs an update before agents can use models on your computer.".into() } else { e }
 }
 
 fn is_evidence(id: &str) -> bool {
@@ -228,7 +228,7 @@ fn is_evidence(id: &str) -> bool {
 
 /// A run that isn't there is named; a server older than this has no such address.
 fn why_not_resumed(e: String) -> String {
-    if e.contains("404") && !e.contains("Run not found") {
+    if e.starts_with("HTTP 404") && !e.contains("Run not found") {
         return "This server can’t resume a task from the app yet. Open it on the web and click “Resume run” there.".into();
     }
     e
@@ -292,7 +292,7 @@ impl Backend {
         let mut picked = match picked {
             Ok(p) => p,
             // A server older than this.
-            Err(e) if e.to_string().contains("404") => return Ok(Vec::new()),
+            Err(e) if strobes_core::api::is_missing(&e) => return Ok(Vec::new()),
             Err(e) => return Err(text(e)),
         };
         let mut all: Vec<Value> = found

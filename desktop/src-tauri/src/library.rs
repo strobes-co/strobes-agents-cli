@@ -78,7 +78,7 @@ fn query(pairs: &[(&str, &str)]) -> String {
 
 /// A route this server doesn't have yet, said as such.
 fn newer(e: String) -> String {
-    match e.contains("404") && !e.to_lowercase().contains("not found\"") {
+    match e.starts_with("HTTP 404") && !e.to_lowercase().contains("not found\"") {
         true => "Your Strobes server needs an update for this.".into(),
         false => e,
     }
@@ -159,7 +159,7 @@ impl Backend {
                 slug(&s)?;
                 // Without the newer route, the same as a .zip, which every server takes.
                 match self.cli("POST", "/cli/skills/", Some(json!({"slug": s, "content": content}))).await {
-                    Err(e) if e.contains("405") || e.contains("not allowed") => {
+                    Err(e) if e.starts_with("HTTP 405") || e.contains("not allowed") => {
                         let bytes = zipped(&s, &content)?;
                         self.api()?.cli_upload("/cli/skills/upload/", &[], &format!("{s}.zip"), bytes).await.map_err(text)
                     }
@@ -167,7 +167,7 @@ impl Backend {
                 }
             }
             Ask::UpdateSkill { slug: s, content } => match self.cli("PUT", &format!("/cli/skills/{}/", slug(&s)?), Some(json!({"content": content}))).await {
-                Err(e) if e.contains("405") || e.contains("not allowed") => Err("Your Strobes server needs an update to change skills here.".into()),
+                Err(e) if e.starts_with("HTTP 405") || e.contains("not allowed") => Err("Your Strobes server needs an update to change skills here.".into()),
                 done => done,
             },
             Ask::DeleteSkill { slug: s } => self.cli("DELETE", &format!("/cli/skills/{}/", slug(&s)?), None).await,

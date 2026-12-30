@@ -19,7 +19,7 @@ pub async fn look(api: &ApiClient, is_leaving: bool) -> Result<Value> {
 }
 
 pub fn is_old_server(e: &anyhow::Error) -> bool {
-    e.to_string().contains("404")
+    crate::api::is_missing(e)
 }
 
 /// Starts one here. In a workspace that isn't set up yet it waits for the task in

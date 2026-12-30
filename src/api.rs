@@ -272,6 +272,12 @@ pub fn model_name(id: Option<i64>) -> String {
     }
 }
 
+/// The server has no such thing, or is older than it. By the start of what
+/// `cli_error` writes: "404" may also be in an address or an id.
+pub fn is_missing(e: &anyhow::Error) -> bool {
+    e.to_string().starts_with("HTTP 404")
+}
+
 /// An error with what caused it: reqwest's own words stop at "error sending
 /// request", whether it was the address, the network or the certificate.
 pub fn why(e: &dyn std::error::Error) -> String {
@@ -387,7 +393,7 @@ impl ApiClient {
         let status = resp.status();
         let body = resp.text().await.unwrap_or_default();
         if !status.is_success() {
-            return Err(anyhow!("GET {path} -> HTTP {}: {}", status.as_u16(), trunc(&body, 300)));
+            return Err(Self::cli_error(status.as_u16(), &body));
         }
         Ok(serde_json::from_str(&body).unwrap_or(serde_json::Value::Null))
     }
@@ -779,7 +785,7 @@ impl ApiClient {
         let status = resp.status();
         let text = resp.text().await.unwrap_or_default();
         if !status.is_success() {
-            return Err(anyhow!("POST {path} -> HTTP {}: {}", status.as_u16(), trunc(&text, 300)));
+            return Err(Self::cli_error(status.as_u16(), &text));
         }
         Ok(serde_json::from_str(&text).unwrap_or(serde_json::Value::Null))
     }
@@ -915,7 +921,7 @@ impl ApiClient {
         let status = resp.status();
         let text = resp.text().await.unwrap_or_default();
         if !status.is_success() {
-            return Err(anyhow!("DELETE {path} -> HTTP {}: {}", status.as_u16(), trunc(&text, 300)));
+            return Err(Self::cli_error(status.as_u16(), &text));
         }
         Ok(serde_json::from_str(&text).unwrap_or(serde_json::Value::Null))
     }

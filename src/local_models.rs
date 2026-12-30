@@ -405,7 +405,7 @@ pub async fn offer(api: &ApiClient) -> Vec<(String, String)> {
     let known = match known {
         Ok(k) => k,
         Err(e) => {
-            let why = if e.to_string().contains("404") { "this Strobes server can't use models on your computer yet".to_string() } else { format!("{e:#}") };
+            let why = if crate::api::is_missing(&e) { "this Strobes server can't use models on your computer yet".to_string() } else { format!("{e:#}") };
             return found.into_iter().map(|m| (m.name, why.clone())).collect();
         }
     };
@@ -449,7 +449,7 @@ async fn keep(profile: Profile, picked: Arc<RwLock<HashMap<String, Picked>>>, ch
                     }
                     break;
                 }
-                Err(e) if e.to_string().contains("404") => break,
+                Err(e) if crate::api::is_missing(&e) => break,
                 Err(_) => {
                     tokio::select! {
                         _ = tokio::time::sleep(Duration::from_secs(wait)) => {}
