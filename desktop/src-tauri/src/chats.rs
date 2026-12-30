@@ -97,6 +97,57 @@ impl Output {
     }
 }
 
+/// What an agent had run here, whole: a job keeps only its first line.
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+pub struct Script {
+    pub code: String,
+    pub language: String,
+    /// When it came, in ms since 1970.
+    pub at: u64,
+}
+
+/// Longer than this, the rest is of no use on a page.
+const MAX_SCRIPT: usize = 60_000;
+
+/// The command a frame has this computer run, by its call's id.
+fn script(frame: &Value) -> Option<(String, Script)> {
+    let frame = if frame["type"] == "pulse_event" { frame.get("data").or_else(|| frame.get("event"))? } else { frame };
+    let b = blob(frame);
+    if frame["type"] != "tool" || b["status"] != "local_execute" {
+        return None;
+    }
+    // What the agent wrote, where the server wrapped it in code of its own.
+    let input = b.get("display").filter(|d| d.is_object()).or_else(|| b.get("input"))?;
+    let (text, language) = match (input["command"].as_str(), input["code"].as_str()) {
+        (Some(command), _) => (command, "bash"),
+        (_, Some(code)) => (code, input["language"].as_str().unwrap_or("python")),
+        _ => return None,
+    };
+    let code = text.trim_matches('\n').trim_end().chars().take(MAX_SCRIPT).collect();
+    let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
+    Some((b["requestId"].as_str()?.to_string(), Script { code, language: language.to_string(), at }))
+}
+
+#[derive(Default)]
+struct Scripts {
+    order: VecDeque<String>,
+    by_call: HashMap<String, Script>,
+}
+
+impl Scripts {
+    fn keep(&mut self, call_id: String, script: Script) {
+        if self.by_call.insert(call_id.clone(), script).is_none() {
+            self.order.push_back(call_id);
+        }
+        // As many as there are jobs to show.
+        if self.order.len() > 250 {
+            if let Some(old) = self.order.pop_front() {
+                self.by_call.remove(&old);
+            }
+        }
+    }
+}
+
 pub struct Chats {
     sink: Arc<dyn Sink>,
     attached: Mutex<HashMap<String, Attached>>,
@@ -109,6 +160,7 @@ pub struct Chats {
     /// A connection begun before a sign-out is not wanted after it.
     signed_out: Mutex<Vec<Profile>>,
     output: Mutex<Output>,
+    scripts: Mutex<Scripts>,
     /// `(LINGER, SILENCE)`, shorter in tests.
     pub patience: Mutex<(Duration, Duration)>,
 }
@@ -140,6 +192,7 @@ impl Chats {
             owners: Mutex::default(),
             signed_out: Mutex::default(),
             output: Mutex::default(),
+            scripts: Mutex::default(),
             patience: Mutex::new((LINGER, SILENCE)),
         })
     }
@@ -285,6 +338,9 @@ impl Chats {
                     if frame["type"] != "pong" {
                         heard = tokio::time::Instant::now();
                     }
+                    if let Some((call, script)) = script(&frame) {
+                        lock(&self.scripts).keep(call, script);
+                    }
                     if let Some((request, open)) = request_change(&frame) {
                         let mut w = lock(&waiting);
                         if open { w.insert(request); } else { w.remove(&request); }
@@ -352,6 +408,12 @@ impl Chats {
                 }
             }
         }
+    }
+
+    /// What a command is, whole.
+    pub fn job_script(&self, job_id: u32) -> Option<Script> {
+        let job = jobs::list().into_iter().find(|j| j.id == job_id)?;
+        lock(&self.scripts).by_call.get(&job.call_id).cloned()
     }
 
     /// A command's latest output lines.
@@ -439,6 +501,21 @@ fn page_event(frame: &Value) -> Option<ChatEvent> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_command_is_kept_whole_as_the_agent_wrote_it() {
+        let frame = |input: Value| json!({"type": "tool", "data": {"status": "local_execute", "requestId": "r", "toolName": "execute_code", "input": {"code": "wrapped"}, "display": input}});
+        let of = |f: &Value| script(f).map(|(id, s)| (id, s.code, s.language));
+        assert_eq!(of(&frame(json!({"code": "\nimport os\n# Look\nls()\n\n"}))), Some(("r".into(), "import os\n# Look\nls()".into(), "python".into())));
+        assert_eq!(of(&frame(json!({"command": "ls"}))).unwrap().2, "bash");
+        assert_eq!(of(&json!({"type": "pulse_event", "data": frame(json!({"command": "ls"}))})).unwrap().1, "ls");
+        assert_eq!(of(&json!({"type": "tool", "data": {"status": "output", "requestId": "r"}})), None);
+        let mut all = Scripts::default();
+        for n in 0..300 {
+            all.keep(n.to_string(), Script { code: String::new(), language: String::new(), at: 0 });
+        }
+        assert_eq!((all.by_call.len(), all.by_call.contains_key("299"), all.by_call.contains_key("0")), (250, true, false));
+    }
 
     #[test]
     fn frames_become_page_events() {

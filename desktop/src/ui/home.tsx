@@ -14,6 +14,7 @@ import RequestBar from './request-bar';
 import { useStickToEnd } from './stick';
 import { useToasts } from './toasts';
 import { Loading } from './turns';
+import { taskStarted } from './use-transcript';
 import type { WorkspaceData } from './use-workspace';
 
 const SHOWN = 4;
@@ -87,6 +88,7 @@ const Home: React.FC<HomeProps> = ({ workspaceId, data, text, onText, onOpen, on
             onText((now) => (now === text ? '' : now));
             refresh();
             // Gone elsewhere meanwhile: it starts without pulling the person back.
+            taskStarted(id, message);
             if (isHere.current) onOpen(id);
             return true;
         } catch (e) {

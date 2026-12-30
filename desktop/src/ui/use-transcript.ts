@@ -12,7 +12,16 @@ const IDLE_POLL_MS = 15_000;
 /** Several events come at once; read them together. */
 const COALESCE_MS = 250;
 
+/** Tasks started here a moment ago, with their first message: neither the list
+ *  nor the saved events have them yet, and the page has something to show. */
+const started = new Map<string, string>();
+export const taskStarted = (threadId: string, text: string): void => void started.set(threadId, text);
+
 export interface Conversation extends Transcript {
+    /** What it was started with, until that is saved. */
+    firstWords: string;
+    /** When something was last heard of it, in ms. */
+    heardAt: number;
     live: LiveText[];
     loaded: boolean;
     error: string;
@@ -55,7 +64,9 @@ export function useTranscript(threadId: string, isRunning: boolean): Conversatio
     const [readError, setReadError] = useState('');
     /** The server refused or a run broke: stays until the next message. */
     const [runError, setRunError] = useState('');
-    const [running, setRunning] = useState<boolean | null>(null);
+    const [running, setRunning] = useState<boolean | null>(() => (started.has(threadId) ? true : null));
+    const [firstWords] = useState(() => started.get(threadId) ?? '');
+    const [spokeAt, setSpokeAt] = useState(0);
     const [reconnecting, setReconnecting] = useState(false);
     const eventsRef = useRef<EventMap>(events);
     const reading = useRef(false);
@@ -121,6 +132,7 @@ export function useTranscript(threadId: string, isRunning: boolean): Conversatio
                 // The next run is on: its text stays.
                 window.clearTimeout(clearing);
                 setRunning(true);
+                setSpokeAt(Date.now());
                 setLive((l) => appendLive(l, { taskId: e.taskId ?? '', thinking: e.thinking, text: e.text }));
             } else if (e.kind === 'changed') soon();
             else if (e.kind === 'connected') setReconnecting(false);
@@ -145,11 +157,16 @@ export function useTranscript(threadId: string, isRunning: boolean): Conversatio
     }, [threadId, refresh]);
 
     const transcript = useMemo(() => buildTranscript(events), [events]);
+    const heardAt = useMemo(() => Math.max(spokeAt, ...[...events.values()].slice(-20).map((e) => (e.ts ? new Date(e.ts).getTime() : 0))), [events, spokeAt]);
+    // Saved: the list has it from here on.
+    useEffect(() => {
+        if (events.size > 0) started.delete(threadId);
+    }, [events, threadId]);
     const markRunning = useCallback(() => {
         setRunning(true);
         setRunError('');
         refresh();
     }, [refresh]);
     const clearRefusal = useCallback(() => setRunError(''), []);
-    return { ...transcript, live, loaded, error: runError || readError, refused: runError !== '', running, reconnecting, refresh, markRunning, clearRefusal };
+    return { ...transcript, firstWords, heardAt, live, loaded, error: runError || readError, refused: runError !== '', running, reconnecting, refresh, markRunning, clearRefusal };
 }

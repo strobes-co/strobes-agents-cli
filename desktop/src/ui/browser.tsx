@@ -1,9 +1,9 @@
 /** The agents' Chrome, inside the app: live, and the person can take the wheel. */
 
-import { ArrowLeft, ArrowRight, Close, Launch, Renew, Screen } from '@carbon/icons-react';
+import { Add, ArrowLeft, ArrowRight, Close, Grid, Launch, Renew, Screen } from '@carbon/icons-react';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { api, type BrowserChoices, type BrowserInfo, type BrowserInput } from '../api';
-import { Button, IconButton } from './kit';
+import { Button, Dialog, IconButton } from './kit';
 import { useToasts } from './toasts';
 import { Loading } from './turns';
 
@@ -335,13 +335,24 @@ const Live: React.FC<{ workspaceId: string; browser: BrowserInfo; hasWindow: boo
     );
 };
 
+const site = (url: string): string => {
+    try {
+        return new URL(url).host;
+    } catch {
+        return '';
+    }
+};
+const who = (b: BrowserInfo): string => `${b.name} ${site(b.url)}`;
+/** Names are folders on disk, which take no spaces. */
+const called = (name: string): string => (name === 'default' ? 'Main' : name.replace(/_/g, ' '));
+
 /** The workspace's running browsers. */
 export function useBrowsers(workspaceId: string): { browsers: BrowserInfo[] | null; reload: () => void } {
     const [browsers, setBrowsers] = useState<BrowserInfo[] | null>(null);
     const reload = useCallback(() => {
         api.browsers(workspaceId).then(
-            // Titles change all the time and the live view has its own: only who is there matters.
-            (list) => setBrowsers((now) => (now && now.map((b) => b.name).join() === list.map((b) => b.name).join() ? now : list)),
+            // Titles change all the time and the live view has its own: who is there, and on which site.
+            (list) => setBrowsers((now) => (now && now.map(who).join() === list.map(who).join() ? now : list)),
             () => setBrowsers((now) => now ?? []),
         );
     }, [workspaceId]);
@@ -353,25 +364,101 @@ export function useBrowsers(workspaceId: string): { browsers: BrowserInfo[] | nu
     return { browsers, reload };
 }
 
+/** A new one, or one used before, with the sign-ins it kept. */
+const NewBrowser: React.FC<{ workspaceId: string; open: boolean; names: string[]; onClose: () => void; onOpened: (name: string) => void }> = ({ workspaceId, open, names, onClose, onOpened }) => {
+    const [name, setName] = useState('');
+    const [saved, setSaved] = useState<string[]>([]);
+    const [opening, setOpening] = useState('');
+    const { fail } = useToasts();
+    useEffect(() => {
+        if (!open) return;
+        setName('');
+        void api.browserSaved(workspaceId).then(setSaved, () => setSaved([]));
+    }, [open, workspaceId]);
+    const start = async (which: string) => {
+        setOpening(which);
+        try {
+            onOpened(await api.browserOpen(workspaceId, which));
+            onClose();
+        } catch (e) {
+            fail(e);
+        } finally {
+            setOpening('');
+        }
+    };
+    const wanted = name.trim();
+    const isTaken = [...names, ...saved].some((n) => n.toLowerCase() === wanted.replace(/[^a-z0-9]/gi, '_').toLowerCase());
+    return (
+        <Dialog open={open} title="New browser" className="dialog--form" onClose={onClose}>
+            <p>Each browser is separate, with its own sign-ins and cookies. Use one per account to test them side by side.</p>
+            <form onSubmit={(e) => { e.preventDefault(); if (wanted && !isTaken && !opening) void start(wanted); }}>
+                <label className="field"><span>Name</span><input autoFocus maxLength={40} placeholder="Customer B" value={name} onChange={(e) => setName(e.target.value)} /></label>
+                {isTaken && <p className="noted noted--error">There is one with this name already.</p>}
+                {saved.length > 0 && (
+                    <div className="browsers__saved">
+                        <h3>Used before</h3>
+                        {saved.map((n) => <button key={n} type="button" className="row" disabled={!!opening} onClick={() => void start(n)}><Screen size={16} /><span className="row__title">{called(n)}</span><span className="row__meta">{opening === n ? 'Opening' : 'Open'}</span></button>)}
+                    </div>
+                )}
+                <p className="faint">Tell an agent the name to have it work in that browser.</p>
+                <div className="dialog__actions">
+                    <Button look="line" onClick={onClose}>Cancel</Button>
+                    <Button look="solid" type="submit" disabled={!wanted || isTaken || !!opening}>{opening && opening === wanted ? 'Opening' : 'Open'}</Button>
+                </div>
+            </form>
+        </Dialog>
+    );
+};
+
 const BrowserPanel: React.FC<{ workspaceId: string; browsers: BrowserInfo[] | null; hasWindow: boolean; onReload: () => void }> = ({ workspaceId, browsers, hasWindow, onReload }) => {
     const [picked, setPicked] = useState('');
+    const [isNew, setIsNew] = useState(false);
+    const [isAllShown, setIsAllShown] = useState(false);
     const [isOpening, setIsOpening] = useState(false);
     const { fail } = useToasts();
     const start = () => {
         setIsOpening(true);
-        void api.browserOpen(workspaceId).then(onReload, fail).finally(() => setIsOpening(false));
+        void api.browserOpen(workspaceId, 'default').then(onReload, fail).finally(() => setIsOpening(false));
     };
     if (!browsers) return <Loading label="Looking for browsers" />;
     const open = browsers.find((b) => b.name === picked) ?? browsers[browsers.length - 1];
-    if (!open) return <div className="empty"><Screen size={32} /><p>When an agent opens a browser on this computer, it shows here. You can watch it work, or click and type in it yourself.</p><Button look="line" disabled={isOpening} onClick={start}>{isOpening ? 'Opening' : 'Open a browser'}</Button></div>;
+    const shown = isAllShown && browsers.length > 1 ? browsers : open ? [open] : [];
+    const gone = () => window.setTimeout(onReload, 300);
     return (
         <div className="browsers">
-            {browsers.length > 1 && (
-                <div className="tabs" role="tablist" aria-label="Browsers">
-                    {browsers.map((b) => <button key={b.name} type="button" role="tab" aria-selected={b === open} title={b.title} onClick={() => setPicked(b.name)}>{b.name.replace(/_/g, ' ')}</button>)}
+            {open ? (
+                <>
+                    <div className="browsers__bar">
+                        <div className="browsers__list" role="group" aria-label="Browsers">
+                            {browsers.map((b) => (
+                                <button key={b.name} type="button" aria-pressed={shown.includes(b)} title={`${called(b.name)}: its own sign-ins and cookies`} onClick={() => { setPicked(b.name); setIsAllShown(false); }}>
+                                    <strong>{called(b.name)}</strong><small>{site(b.url) || 'New page'}</small>
+                                </button>
+                            ))}
+                        </div>
+                        {browsers.length > 1 && <IconButton label={isAllShown ? 'Show one' : 'Show all together'} aria-pressed={isAllShown} onClick={() => setIsAllShown((s) => !s)}>{isAllShown ? <Screen size={16} /> : <Grid size={16} />}</IconButton>}
+                        <IconButton label="New browser" onClick={() => setIsNew(true)}><Add size={16} /></IconButton>
+                    </div>
+                    <div className={shown.length > 1 ? 'browsers__all' : 'browsers__one'}>
+                        {shown.map((b) => (
+                            <div key={b.name} className="browsers__view">
+                                {shown.length > 1 && <h3>{called(b.name)}</h3>}
+                                <Live workspaceId={workspaceId} browser={b} hasWindow={hasWindow} onGone={gone} />
+                            </div>
+                        ))}
+                    </div>
+                </>
+            ) : (
+                <div className="empty">
+                    <Screen size={32} />
+                    <p>When an agent opens a browser on this computer, it shows here. You can watch it work, or click and type in it yourself.</p>
+                    <div className="actions">
+                        <Button look="line" disabled={isOpening} onClick={start}>{isOpening ? 'Opening' : 'Open a browser'}</Button>
+                        <Button onClick={() => setIsNew(true)}>Open another one</Button>
+                    </div>
                 </div>
             )}
-            <Live key={open.name} workspaceId={workspaceId} browser={open} hasWindow={hasWindow} onGone={() => window.setTimeout(onReload, 300)} />
+            <NewBrowser workspaceId={workspaceId} open={isNew} names={browsers.map((b) => b.name)} onClose={() => setIsNew(false)} onOpened={(n) => { setPicked(n); setIsAllShown(false); onReload(); }} />
         </div>
     );
 };

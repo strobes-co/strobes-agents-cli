@@ -5,7 +5,7 @@ import { AnimatePresence, motion, MotionConfig } from 'motion/react';
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { api, type RunOptions } from '../api';
 import { shortAge, withSuggestion, type TaskRequest, type TaskState } from '../model/tasks';
-import { toTurns, type Paused } from '../model/transcript';
+import { toTurns, type Paused, type Turn } from '../model/transcript';
 import Composer from './composer';
 import { Button, IconButton, Spinner } from './kit';
 import Md from './markdown';
@@ -18,6 +18,7 @@ import { useToasts } from './toasts';
 import { AgentHead, Loading, TurnView, type Decide } from './turns';
 import { UiContext } from './ui-nodes';
 import type { Conversation as Data } from './use-transcript';
+import Waiting, { type WaitsFor } from './waiting';
 
 /** Turns drawn at first; the rest on asking, so a long task opens at once. */
 const PAGE = 24;
@@ -90,7 +91,7 @@ const Conversation: React.FC<ConversationProps> = ({
         };
     }, [threadId]);
     /** Sent, and not saved yet. */
-    const [sent, setSent] = useState<{ text: string; after: number } | null>(null);
+    const [sent, setSent] = useState<{ text: string; after: number } | null>(() => (data.firstWords ? { text: data.firstWords, after: 0 } : null));
     const [isAttaching, setIsAttaching] = useState(false);
     const [limit, setLimit] = useState(PAGE);
     const { scroller, follows, isAway, toEnd, onScroll } = useStickToEnd();
@@ -164,6 +165,11 @@ const Conversation: React.FC<ConversationProps> = ({
 
     const last = shown[shown.length - 1];
     const lastIsAgent = last?.kind === 'agent' && !waitsForSaved;
+    const lastItem = items[items.length - 1];
+    const isStepRunning = lastIsAgent && ((lastItem?.kind === 'tool' && lastItem.state === 'running') || items.some((i) => i.kind === 'agent' && i.state === 'running'));
+    // Said, thought or done something: what comes next is up to the model again.
+    const waitsFor: WaitsFor = waitsForSaved || !data.isGoing ? 'start' : data.isPlanning ? 'plan' : lastItem?.kind === 'tool' ? 'results' : 'message';
+    const isWaiting = loaded && isRunning && !question && !isStepRunning && own.length === 0;
     return (
         <div className="chat">
             <div
@@ -172,7 +178,7 @@ const Conversation: React.FC<ConversationProps> = ({
                 onScroll={onScroll}
             >
                 <div className="chat__items">
-                    {!loaded && <Loading label="Opening" />}
+                    {!loaded && !sent && <Loading label="Opening" />}
                     {turns.length > limit && (
                         <Button look="line" className="earlier" onClick={() => { follows.current = false; const el = scroller.current; before.current = el && { top: el.scrollTop, height: el.scrollHeight }; setLimit((l) => l + PAGE * 2); }}>Show earlier</Button>
                     )}
@@ -180,12 +186,13 @@ const Conversation: React.FC<ConversationProps> = ({
                     {loaded && (
                         <UiContext.Provider value={ui}><Arrivals>
                             {shown.map((t) => (
-                                <TurnView key={t.key} turn={t} state={t === last && !waitsForSaved ? state : 'done'} approvals={approvals} />
+                                <TurnView key={t.key} turn={t} state={t === last && !waitsForSaved ? state : endOf(t)} approvals={approvals} />
                             ))}
                         </Arrivals></UiContext.Provider>
                     )}
                     {waitsForSaved && sent && <motion.div className="bubble bubble--user" initial={{ opacity: 0, y: 14 }} animate={{ opacity: 1, y: 0 }} transition={move}><p>{sent.text}</p></motion.div>}
-                    {loaded && isRunning && !lastIsAgent && <motion.div className="turn" initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ delay: 0.15 }}><AgentHead state={state} /></motion.div>}
+                    {(loaded || sent) && isRunning && !lastIsAgent && <motion.div className="turn" initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ delay: 0.15 }}><AgentHead state={state} /></motion.div>}
+                    {isWaiting && <Waiting key={waitsFor} what={waitsFor} since={waitsForSaved ? 0 : data.heardAt} />}
                     {writing.map((l, i) => <Writing key={i} text={l.text} onGrow={toEnd} />)}
                     {thinking && isRunning && <Thinking text={thinking.text} onGrow={toEnd} />}
                     {loaded && turns.length === 0 && !isRunning && !sent && !error && !paused && <p className="noted">{state === 'waiting' ? 'This task is paused. The server doesn’t say why.' : 'Nothing has been said here yet.'}</p>}
@@ -223,6 +230,12 @@ const Conversation: React.FC<ConversationProps> = ({
             </div>
         </div>
     );
+};
+
+/** How an earlier turn ended. */
+const endOf = (t: Turn): TaskState => {
+    const note = t.kind === 'agent' ? t.blocks[t.blocks.length - 1] : undefined;
+    return note?.kind !== 'note' ? 'done' : note.tone === 'error' ? 'failed' : 'stopped';
 };
 
 /** The server stopped it for being silent. It goes on only when someone says so. */

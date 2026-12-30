@@ -5,7 +5,7 @@ import { motion } from 'motion/react';
 import React, { useContext, useState } from 'react';
 import { api } from '../api';
 import { duration, type TaskState } from '../model/tasks';
-import { toolKind, toolLabel, toolSummary, toolTitle, type ToolKind } from '../model/tools';
+import { isRawCode, toolKind, toolLabel, toolSummary, toolTitle, type ToolKind } from '../model/tools';
 import { countSteps, splitWork, stepsSummary, toBlocks, type Block, type Item, type Step, type Turn } from '../model/transcript';
 import Avatar from './avatar';
 import { CopyButton } from './code';
@@ -31,17 +31,21 @@ const StepLine: React.FC<{ step: Step }> = ({ step }) => {
     const isTool = step.kind === 'tool';
     const kind = isTool ? toolKind(step.name) : 'other';
     const Icon = isTool ? ICON[kind] : Idea;
-    const summary = isTool ? toolSummary(step.name, step.args) : step.text.replace(/[*_`#]+/g, '').replace(/\s+/g, ' ').trim();
-    const time = step.ms !== undefined && step.ms >= 1000 ? duration(step.ms / 1000) : '';
-    const isMono = kind === 'shell';
+    const isRaw = isTool && isRawCode(step.name, step.args);
+    // What was thought is read by opening it: a cut-off line of it says little.
+    const summary = isTool ? toolSummary(step.name, step.args) : '';
+    const seconds = Math.round((step.ms ?? 0) / 1000);
+    const label = isTool ? (isRaw ? 'Python script' : toolLabel(step.name)) : seconds >= 1 ? `Thought for ${seconds} second${seconds === 1 ? '' : 's'}` : 'Thought';
+    const time = isTool && seconds >= 1 ? duration(seconds) : '';
+    const isMono = kind === 'shell' || isRaw;
     return (
         <div className="step">
             <button type="button" aria-expanded={isOpen} onClick={() => setIsOpen((o) => !o)}>
                 {isTool && step.state === 'running' ? <Spinner size={15} /> : <Icon size={16} className={isTool && step.state === 'failed' ? 'state__failed' : undefined} />}
                 {/* A cell's own words say more than "Code". */}
-                {!(kind === 'code' && summary) && kind !== 'shell' && <span className="step__label">{isTool ? toolLabel(step.name) : 'Thought'}</span>}
-                <span className={isMono ? 'step__what step__what--mono' : 'step__what'}>{summary}</span>
-                <time>{time}</time>
+                {(isRaw || !(kind === 'code' && summary)) && kind !== 'shell' && <span className="step__label">{label}</span>}
+                {summary && <span className={isMono ? 'step__what step__what--mono' : 'step__what'}>{summary}</span>}
+                {time && <time>{time}</time>}
                 <ChevronRight size={16} className="chevron" />
             </button>
             <Fold open={isOpen}>
@@ -55,12 +59,14 @@ const Steps: React.FC<{ steps: Step[]; isWorking: boolean }> = ({ steps, isWorki
     const [isOpen, setIsOpen] = useState(false);
     if (steps.length === 1) return <StepLine step={steps[0]} />;
     const last = steps[steps.length - 1];
-    const now = last.kind === 'tool' ? toolTitle(last.name, last.args) : 'Thinking';
+    // Between two steps nothing runs: then it is what was done so far.
+    const goes = isWorking && last.kind === 'tool' && last.state === 'running';
+    const now = last.kind === 'tool' ? toolTitle(last.name, last.args) : '';
     return (
         <div className="steps">
             <button type="button" className="steps__head" aria-expanded={isOpen} onClick={() => setIsOpen((o) => !o)}>
-                {isWorking ? <Spinner size={15} /> : <Layers size={16} />}
-                <span className={isWorking ? 'shimmer' : undefined}>{isWorking ? now : stepsSummary(steps)}</span>
+                {goes ? <Spinner size={15} /> : <Layers size={16} />}
+                <span className={goes ? 'shimmer' : undefined}>{goes ? now : stepsSummary(steps)}</span>
                 <ChevronRight size={16} className="chevron" />
             </button>
             <Fold open={isOpen}>

@@ -189,6 +189,14 @@ export interface Job {
     seconds: number;
 }
 
+/** What a command is, whole. */
+export interface Script {
+    code: string;
+    language: string;
+    /** When it was asked for, in ms. */
+    at: number;
+}
+
 /** A saved event, as the server keeps it. */
 export interface SavedEvent {
     id: string;
@@ -253,7 +261,9 @@ export const api = {
     },
     browserInput: (id: string, input: BrowserInput) => invoke<void>('browser_input', { id, input }).catch(() => undefined),
     browserShow: (workspaceId: string, name: string) => invoke<void>('browser_show', { workspaceId, name }),
-    browserOpen: (workspaceId: string) => invoke<string>('browser_open', { workspaceId }),
+    /** Each name is a browser of its own, with its own sign-ins. Gives the name it goes by. */
+    browserOpen: (workspaceId: string, name: string) => invoke<string>('browser_open', { workspaceId, name }),
+    browserSaved: (workspaceId: string) => invoke<string[]>('browser_saved', { workspaceId }),
     browserClose: (workspaceId: string, name: string) => invoke<void>('browser_close', { workspaceId, name }),
 
     threadEvents: (threadId: string, afterSeq: number) =>
@@ -295,6 +305,7 @@ export const api = {
 
     jobs: () => invoke<Job[]>('jobs'),
     jobOutput: (id: number) => invoke<string[]>('job_output', { id }),
+    jobScript: (id: number) => invoke<Script | null>('job_script', { id }),
     jobStop: (id: number) => invoke<boolean>('job_stop', { id }),
     openLink: (url: string) => invoke<void>('open_link', { url }),
     openFolder: (workspaceId: string) => invoke<void>('open_folder', { workspaceId }),

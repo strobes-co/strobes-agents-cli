@@ -90,6 +90,22 @@ pub async fn list(workspace_id: &str) -> Vec<BrowserInfo> {
     found
 }
 
+/// The ones that have a profile here and don't run, by name.
+pub async fn saved(workspace_id: &str) -> Vec<String> {
+    let running: Vec<String> = list(workspace_id).await.into_iter().map(|b| b.name).collect();
+    let mut names: Vec<String> = std::fs::read_dir(folder(workspace_id))
+        .into_iter()
+        .flatten()
+        .flatten()
+        // Chrome made something of it: a folder alone holds no session.
+        .filter(|e| e.path().join("Local State").exists())
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|n| !running.contains(n))
+        .collect();
+    names.sort();
+    names
+}
+
 async fn tab_socket(workspace_id: &str, name: &str) -> Result<String, String> {
     let gone = || "This browser is closed.".to_string();
     let port = port_of(&profile(workspace_id, name)?).ok_or_else(gone)?;
@@ -653,6 +669,63 @@ pub async fn close(workspace_id: &str, name: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `cargo test --lib each_browser -- --ignored`
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "needs Chrome, and a process of its own for its folder"]
+    async fn each_browser_keeps_its_own_sign_ins() {
+        let home = std::env::temp_dir().join(format!("strobes-browsers-{}", uuid::Uuid::new_v4()));
+        std::env::set_var("STROBES_AI_HOME", &home);
+        // A site that says who is signed in, by cookie.
+        let site = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/", site.local_addr().unwrap());
+        tokio::spawn(async move {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            while let Ok((mut c, _)) = site.accept().await {
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 4096];
+                    let _ = c.read(&mut buf).await;
+                    let _ = c.write_all(b"HTTP/1.1 200 OK\r\ncontent-type: text/html\r\ncontent-length: 2\r\nconnection: close\r\n\r\nhi").await;
+                });
+            }
+        });
+        let ws = uuid::Uuid::new_v4().to_string();
+        let run = |name: String, js: String| {
+            let ws = ws.clone();
+            async move {
+                let v = call(&tab_socket(&ws, &name).await.unwrap(), "Runtime.evaluate", json!({"expression": js})).await.unwrap();
+                v["result"]["value"].as_str().unwrap_or("").to_string()
+            }
+        };
+        let visit = |name: String| {
+            let (ws, url) = (ws.clone(), url.clone());
+            async move {
+                call(&tab_socket(&ws, &name).await.unwrap(), "Page.navigate", json!({"url": url})).await.unwrap();
+                tokio::time::sleep(Duration::from_millis(700)).await;
+            }
+        };
+        let a = start(&ws, "Customer A").await.unwrap();
+        let b = start(&ws, "Customer B").await.unwrap();
+        assert_eq!((a.as_str(), b.as_str()), ("Customer_A", "Customer_B"));
+        visit(a.clone()).await;
+        visit(b.clone()).await;
+        run(a.clone(), "document.cookie = 'user=a; max-age=3600'; document.cookie".into()).await;
+        assert_eq!(run(a.clone(), "document.cookie".into()).await, "user=a");
+        assert_eq!(run(b.clone(), "document.cookie".into()).await, "");
+        assert_eq!(list(&ws).await.len(), 2);
+        assert!(saved(&ws).await.is_empty());
+
+        close(&ws, &a).await.unwrap();
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        assert_eq!(saved(&ws).await, [a.clone()]);
+        assert_eq!(start(&ws, &a).await.unwrap(), a);
+        visit(a.clone()).await;
+        assert_eq!(run(a.clone(), "document.cookie".into()).await, "user=a");
+        close_started().await;
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert!(list(&ws).await.is_empty());
+        let _ = std::fs::remove_dir_all(home);
+    }
 
     #[test]
     fn only_the_workspaces_own_browsers() {

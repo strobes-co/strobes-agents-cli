@@ -71,17 +71,62 @@ const SETUP = [
 const isBanner = (text: string) => !/[a-z]{3}/i.test(text);
 const tidy = (text: string) => text.replace(/[=#\-*]{2,}/g, ' ').replace(/\\n/g, ' ').replace(/\s+/g, ' ').trim();
 
-/** What a piece of code is for: its first comment, else what it prints, else its first line that does something. */
+/** What a piece of code is for: in its own words, else what it can be seen to do, else its first line that does something. */
 export function codeHeadline(code: string): string {
+    const words = codeWords(code) || codeActions(code);
+    if (words) return words;
+    const lines = code.split('\n').map((l) => l.trim()).filter(Boolean);
+    const doing = lines.find((l) => !l.startsWith('#') && !SETUP.some((r) => r.test(l)));
+    return tidy(doing ?? lines[0] ?? '');
+}
+
+const file = (path: string): string => path.split('/').filter(Boolean).pop() ?? path;
+const host = (url: string): string => url.replace(/^\w+:\/\//, '').replace(/[/?#].*$/, '');
+
+/** Things a script can be seen to do, and how to say so. The first group, if any, names on what. */
+const ACTIONS: [RegExp, (on: string) => string][] = [
+    [/\.goto\(\s*f?["'](https?:\/\/[^"']+)/, (u) => `open ${host(u)}`],
+    [/\.goto\(/, () => 'open a page'],
+    [/\.(?:fill|type|press_sequentially)\(/, () => 'fill in a form'],
+    [/\.(?:click|tap|check|select_option)\(/, () => 'click on the page'],
+    [/\.captured\(/, () => 'read the captured traffic'],
+    [/\.(?:screenshot|snapshot)\(/, () => 'take a picture of the page'],
+    [/\.(?:cookies|storage_state)\(/, () => 'read the cookies'],
+    [/\b(?:requests|httpx|session|client|http)\.(?:get|post|put|patch|delete|request|head|options)\(\s*(?:["'][A-Z]+["'],\s*)?f?["'](https?:\/\/[^"']+)/, (u) => `send requests to ${host(u)}`],
+    [/\b(?:requests|httpx|session|client)\.(?:get|post|put|patch|delete|request|head|options)\(/, () => 'send requests'],
+    [/\bsubprocess\.(?:run|check_output|Popen|call)\(\s*\[\s*["']([\w./-]+)/, (c) => `run ${file(c)}`],
+    [/\bsubprocess\./, () => 'run a program'],
+    [/\binspect\.getsource\(|\bhelp\(|\bdir\(\w/, () => 'look up how a tool works'],
+    [/\bos\.(?:walk|listdir|scandir)\(|\bglob\.glob\(|\.(?:rglob|iterdir)\(/, () => 'list files'],
+    [/["']([\w./-]+\.\w{1,6})["']\s*\)*\s*,\s*["'][wa]b?["']/, (p) => `write ${file(p)}`],
+    [/\.write_text\(|\bjson\.dump\(/, () => 'write a file'],
+    [/\bopen\([^\n]*?["']([\w./-]+\.\w{1,6})["']\s*\)/, (p) => `read ${file(p)}`],
+];
+
+/** What a script does, from the calls in it: "Read accounts.json, open example.com". Empty when none is known. */
+export function codeActions(code: string): string {
+    const plain = code.replace(/^\s*#.*$/gm, '');
+    const found: { at: number; text: string }[] = [];
+    ACTIONS.forEach(([pattern, say]) => {
+        const m = pattern.exec(plain);
+        const text = m && say(m[1] ?? '');
+        // The particular one first: "open a page" adds nothing to "open example.com".
+        const verb = (t: string) => t.toLowerCase().split(' ').slice(0, t.startsWith('send') ? 2 : 1).join(' ');
+        if (m && text && !found.some((f) => verb(f.text) === verb(text))) found.push({ at: m.index, text });
+    });
+    const said = found.sort((a, b) => a.at - b.at).slice(0, 3).map((f) => f.text).join(', ');
+    return said.charAt(0).toUpperCase() + said.slice(1);
+}
+
+/** What a script says it is for: its first comment, its description, or the title it prints. */
+function codeWords(code: string): string {
     const lines = code.split('\n').map((l) => l.trim()).filter(Boolean);
     const comment = lines.slice(0, 40).find((l) => /^#\s*[A-Za-z0-9]/.test(l) && !/^#\s*(noqa|type:|pylint|-\*-)/.test(l) && !isBanner(l));
     if (comment) return tidy(comment.replace(/^#\s*(\d+[).]\s*)?/, ''));
     const doc = /^\s*(?:"""|''')\s*([^\n"']{6,})/.exec(code);
     if (doc) return tidy(doc[1]);
     const title = /(?:print|echo)\s*\(?\s*f?["'](?:\\n)?\s*[=#\-*]{2,}\s*([^"'={}]{4,80}?)\s*[=#\-*]{0,}\s*["']/.exec(code);
-    if (title && !isBanner(title[1])) return tidy(title[1]);
-    const doing = lines.find((l) => !l.startsWith('#') && !SETUP.some((r) => r.test(l)));
-    return tidy(doing ?? lines[0] ?? '');
+    return title && !isBanner(title[1]) ? tidy(title[1]) : '';
 }
 
 /** A shell line without the `cd` that every one opens with. */
@@ -89,6 +134,24 @@ const shellHeadline = (command: string): string => {
     const lines = command.split('\n').map((l) => l.trim()).filter((l) => l && !l.startsWith('#'));
     return (lines[0] ?? command).replace(/^cd\s+\S+\s*(&&|;)\s*/, '').trim() || command.trim();
 };
+
+const LANGUAGE: Record<string, string> = { python: 'Python', bash: 'Shell', sh: 'Shell', javascript: 'JavaScript', typescript: 'TypeScript' };
+export const languageName = (language: string): string => LANGUAGE[language.toLowerCase()] ?? (language || 'Shell');
+
+/** What a command is called in a list: in words where its author left some, else its first line that does something. */
+export function commandTitle(code: string, language: string): { text: string; isCode: boolean } {
+    if (languageName(language) === 'Shell') {
+        const note = /^#\s*([A-Za-z][^\n]{5,})/.exec(code.trim());
+        return note && !/^#!/.test(code.trim()) ? { text: tidy(note[1]), isCode: false } : { text: shellHeadline(code), isCode: true };
+    }
+    return { text: codeHeadline(code), isCode: !codeWords(code) && !codeActions(code) };
+}
+
+/** Why a command failed, as far as its output says: the error itself, not the way there. */
+export function failureLine(lines: string[]): string {
+    const said = lines.map((l) => stripAnsi(l).trim()).filter(Boolean);
+    return [...said].reverse().find((l) => /^[\w.]*(Error|Exception|Timeout|Interrupt)\b/.test(l) || /\b(error|fatal|denied|not found|failed)\b/i.test(l)) ?? said[said.length - 1] ?? '';
+}
 
 /** Per tool, the argument that names what a call is about. */
 const SUBJECT = ['title', 'credential_name', 'table_name', 'slug', 'query', 'url', 'name', 'file_path', 'path', 'title_contains', 'objective', 'message', 'comment', 'command', 'description', 'text', 'learning_id', 'relation'];
@@ -109,11 +172,18 @@ export function toolSummary(name: string, args: unknown): string {
     return Array.isArray(target) ? target.join(', ') : typeof target === 'number' || typeof target === 'string' ? `#${target}` : '';
 }
 
+/** Nothing better than a line of the code itself is known of this call. */
+export const isRawCode = (name: string, args: unknown): boolean => {
+    const o = (args && typeof args === 'object' ? args : {}) as Record<string, unknown>;
+    const code = str(o.code) || str(o.new_string);
+    return toolKind(name) === 'code' && !!code && !codeWords(code) && !codeActions(code);
+};
+
 /** Label and subject together, for one line on its own. */
 export function toolTitle(name: string, args: unknown): string {
     const summary = toolSummary(name, args);
-    // A cell's own words say more than "Code".
-    if (toolKind(name) === 'code' && summary) return summary;
+    // A cell's own words say more than "Code"; a bare line of it says less.
+    if (toolKind(name) === 'code' && summary) return isRawCode(name, args) ? 'Python script' : summary;
     return `${toolLabel(name)}${summary ? ` ${summary}` : ''}`;
 }
 

@@ -3,14 +3,15 @@
 import { ArrowLeft, ChevronRight, Close, Document, Flow, Folder, FolderOpen, Laptop, Maximize, Meter, Minimize, Notification, Plug, Screen, Search, Settings, StopFilledAlt, Task, Terminal } from '@carbon/icons-react';
 import { AnimatePresence, LayoutGroup, motion } from 'motion/react';
 import React, { useEffect, useRef, useState } from 'react';
-import { api, type BrowserInfo, type FileEntry, type Job } from '../api';
+import { api, type BrowserInfo, type FileEntry, type Job, type Script } from '../api';
 import { duration, isOpen, shortAge, taskTitle, type TaskRow, type TaskState } from '../model/tasks';
+import { commandTitle, failureLine, languageName, stripAnsi } from '../model/tools';
 import Boundary from './boundary';
 import BrowserPanel from './browser';
 import Connections from './connections';
-import { Button, Confirm, Count, cx, Fold, IconButton, StateMark, type Ask } from './kit';
+import { Button, Confirm, Count, cx, Fold, IconButton, Segments, StateMark, type Ask } from './kit';
 import { fade, move, slide } from './motion';
-import { Coloured } from './code';
+import { CodeBlock, Coloured, CopyButton } from './code';
 import Md from './markdown';
 import { RequestActions } from './request-bar';
 import { useToasts } from './toasts';
@@ -280,56 +281,122 @@ const Files: React.FC<PanelProps> = ({ workspaceId }) => {
     );
 };
 
-// ---- Terminal ----
+// ---- Commands ----
 
-const Command: React.FC<{ job: Job; task: string; onOpen: () => void }> = ({ job, task, onOpen }) => {
-    const [isShown, setIsShown] = useState(job.running);
-    const [lines, setLines] = useState<string[]>([]);
-    const output = useRef<HTMLPreElement>(null);
+/** What each command is; that doesn't change, so it is asked for once. */
+const scripts = new Map<number, Script | null>();
+
+function useScript(id: number): Script | null | undefined {
+    const [script, setScript] = useState(() => scripts.get(id));
     useEffect(() => {
-        if (!isShown) return undefined;
+        if (scripts.has(id)) return undefined;
+        let isHere = true;
+        void api.jobScript(id).then((s) => {
+            scripts.set(id, s);
+            if (isHere) setScript(s);
+        }, () => undefined);
+        return () => {
+            isHere = false;
+        };
+    }, [id]);
+    return script;
+}
+
+const Command: React.FC<{ job: Job }> = ({ job }) => {
+    const state: TaskState = job.running ? 'running' : job.stopped ? 'stopped' : job.exit === 0 ? 'done' : 'failed';
+    const [isShown, setIsShown] = useState(job.running);
+    const [lines, setLines] = useState<string[] | null>(null);
+    const script = useScript(job.id);
+    const output = useRef<HTMLPreElement>(null);
+    // A failed one says why without being opened.
+    const isRead = isShown || state === 'failed';
+    useEffect(() => {
+        if (!isRead) return undefined;
         const load = () => void api.jobOutput(job.id).then(setLines).catch(() => undefined);
         load();
         if (!job.running) return undefined;
         const timer = window.setInterval(load, 600);
         return () => window.clearInterval(timer);
-    }, [isShown, job.id, job.running]);
+    }, [isRead, job.id, job.running]);
     useEffect(() => {
         const el = output.current;
         if (el && el.scrollHeight - el.scrollTop - el.clientHeight < 80) el.scrollTop = el.scrollHeight;
     }, [lines]);
-    const state: TaskState = job.running ? 'running' : job.stopped ? 'stopped' : job.exit === 0 ? 'done' : 'failed';
+    const code = script?.code || job.command;
+    const title = code ? commandTitle(code, script?.language ?? 'bash') : { text: 'Command', isCode: false };
+    const why = state === 'failed' && lines ? failureLine(lines) : '';
+    const text = stripAnsi((lines ?? []).join('\n')).trim();
+    const about = [
+        script && languageName(script.language),
+        (job.running || job.seconds >= 1) && duration(job.seconds),
+        !job.running && script && (shortAge(new Date(script.at).toISOString()) === 'now' ? 'just now' : `${shortAge(new Date(script.at).toISOString())} ago`),
+        state === 'stopped' && 'stopped',
+    ].filter(Boolean).join(' · ');
     return (
         <motion.div layout="position" className="command" initial={{ opacity: 0, y: -8 }} animate={{ opacity: 1, y: 0 }} transition={move}>
             <div className="line">
-                <button type="button" className="row" aria-expanded={isShown} title={job.command} onClick={() => setIsShown((s) => !s)}>
+                <button type="button" className="row command__head" aria-expanded={isShown} onClick={() => setIsShown((s) => !s)}>
                     <StateMark state={state} />
-                    <code className="row__title">{job.command || 'Command'}</code>
-                    <span className="row__meta row__age">{duration(job.seconds)}</span>
+                    <span className="command__what">
+                        <span className={title.isCode ? 'command__title command__title--code' : 'command__title'} title={title.text}>{title.text}</span>
+                        {why && <span className="command__why" title={why}>{why}</span>}
+                        <small>{about}</small>
+                    </span>
+                    <ChevronRight size={16} className="chevron" />
                 </button>
-                {job.running && <button type="button" className="line__stop" title="Stop" aria-label={`Stop ${job.command}`} onClick={() => void api.jobStop(job.id).catch(() => undefined)}><StopFilledAlt size={16} /></button>}
+                {job.running && <Button look="line" className="command__stop" aria-label={`Stop ${title.text}`} onClick={() => void api.jobStop(job.id).catch(() => undefined)}>Stop</Button>}
             </div>
             <Fold open={isShown}>
                 <div className="command__body">
-                    <pre ref={output}>{lines.join('\n') || (job.running ? 'Waiting for output…' : 'No output.')}</pre>
-                    <p>{task && <button type="button" onClick={onOpen}>{task}</button>}{state === 'failed' && <span>Exit code {job.exit ?? 'unknown'}</span>}</p>
+                    <h4>Output{state === 'failed' && <span>Exit code {job.exit ?? 'unknown'}</span>}</h4>
+                    {text ? <div className="command__out"><pre ref={output}>{text}</pre><CopyButton text={text} className="code__copy" /></div> : <p className="faint">{job.running || !lines ? 'Nothing printed yet.' : 'It printed nothing.'}</p>}
+                    {code && <><h4>What ran</h4><CodeBlock code={code} language={script?.language ?? 'bash'} /></>}
                 </div>
             </Fold>
         </motion.div>
     );
 };
 
-const Commands: React.FC<PanelProps> = ({ jobs, data, onOpen }) =>
-    jobs.length === 0 ? (
-        <Empty icon={<Terminal size={32} />}>Commands agents run on this computer show here, live.</Empty>
-    ) : (
-        <div className="scroll">
-            {jobs.map((job) => {
-                const thread = data.threads.find((t) => t.id === job.threadId);
-                return <Command key={job.id} job={job} task={thread ? taskTitle(thread.title) : ''} onOpen={() => onOpen(job.threadId)} />;
-            })}
-        </div>
+const Commands: React.FC<PanelProps> = ({ jobs, data, activeThreadId, onOpen }) => {
+    /** Opened or closed by hand; else the open task's and the latest are open. */
+    const [byHand, setByHand] = useState<Record<string, boolean>>({});
+    const [isFailedOnly, setIsFailedOnly] = useState(false);
+    const hasFailed = (j: Job) => !j.running && !j.stopped && j.exit !== 0;
+    const failed = jobs.filter(hasFailed).length;
+    if (jobs.length === 0) return <Empty icon={<Terminal size={32} />}>Commands agents run on this computer show here, live.</Empty>;
+    const shown = isFailedOnly && failed > 0 ? jobs.filter(hasFailed) : jobs;
+    const threads = [...new Set(shown.map((j) => j.threadId))].sort((a, b) => Number(b === activeThreadId) - Number(a === activeThreadId));
+    return (
+        <>
+            <div className="commands__filter">
+                <Segments
+                    label="Which commands"
+                    value={isFailedOnly && failed > 0 ? 'failed' : 'all'}
+                    options={[{ value: 'all', label: `All ${jobs.length}` }, { value: 'failed', label: `Failed ${failed}` }]}
+                    onChange={(v) => setIsFailedOnly(v === 'failed')}
+                />
+            </div>
+            <div className="scroll">
+                {threads.map((id, i) => {
+                    const own = shown.filter((j) => j.threadId === id);
+                    const title = taskTitle(data.threads.find((t) => t.id === id)?.title ?? 'Another task');
+                    const isShown = byHand[id] ?? (i === 0 || own.some((j) => j.running));
+                    return (
+                        <section key={id} aria-label={title}>
+                            <div className="commands__task">
+                                <button type="button" className="group" aria-expanded={isShown} title={title} onClick={() => setByHand((h) => ({ ...h, [id]: !isShown }))}>
+                                    <ChevronRight size={16} className="chevron" /><span>{title}</span><Count value={own.length} />
+                                </button>
+                                {id !== activeThreadId && <Button onClick={() => onOpen(id)}>Open task</Button>}
+                            </div>
+                            <Fold open={isShown}>{own.map((job) => <Command key={job.id} job={job} />)}</Fold>
+                        </section>
+                    );
+                })}
+            </div>
+        </>
     );
+};
 
 // ---- Usage ----
 

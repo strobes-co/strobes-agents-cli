@@ -3,9 +3,9 @@ import type { Approval, Finding, SavedEvent, Thread } from '../api';
 import { parsePairs, splitCommand } from './command';
 import { explain } from './errors';
 import { buildFeed } from './feed';
-import { groupTasks, listRequests, shortAge, tasksSentence } from './tasks';
+import { groupTasks, listRequests, openState, shortAge, tasksSentence } from './tasks';
 import { appendLive, buildTranscript, mergeEvents, nextAfterSeq, pruneLive, splitWork, stepsSummary, toTurns } from './transcript';
-import { codeHeadline, isMarkdown, stripAnsi, toolSummary, toolTitle } from './tools';
+import { codeActions, codeHeadline, commandTitle, isRawCode, failureLine, isMarkdown, stripAnsi, toolSummary, toolTitle } from './tools';
 
 let seq = 0;
 const ev = (type: string, payload: Record<string, unknown> = {}, more: Partial<SavedEvent> = {}): SavedEvent => {
@@ -146,6 +146,60 @@ describe('live text', () => {
         expect(live).toHaveLength(2);
         expect(pruneLive(live, [ev('message.segment.completed', { text: 'Hello' })])).toMatchObject([{ text: 'Other' }]);
         expect(pruneLive(live, [ev('run.started')])).toBe(live);
+    });
+});
+
+describe('commands in the list', () => {
+    it('are called by what they are for', () => {
+        expect(commandTitle('import os, json\n# 2. Count the routes\nprint(1)', 'python')).toEqual({ text: 'Count the routes', isCode: false });
+        expect(commandTitle('import strobes_pt as s\npage = s.browser("app").goto(url)', 'python')).toEqual({ text: 'Open a page', isCode: false });
+        expect(commandTitle('import os\nallcaps=[]', 'python')).toEqual({ text: 'allcaps=[]', isCode: true });
+        expect(commandTitle('cd ~/ws && nmap -sV 10.0.0.4', 'bash')).toEqual({ text: 'nmap -sV 10.0.0.4', isCode: true });
+        expect(commandTitle('# Look for open ports\nnmap 10.0.0.4', 'bash')).toEqual({ text: 'Look for open ports', isCode: false });
+        expect(commandTitle('import os', 'python').text).toBe('import os');
+    });
+
+    it('are read for what they do when their author says nothing', () => {
+        expect(codeActions('accts=json.load(open(os.path.join(WS,"auth","accounts.json")))\np.goto("https://shop.example.com/login?x=1")\np.fill("#u", accts[0])\np.click("#go")')).toBe('Read accounts.json, open shop.example.com, fill in a form');
+        expect(codeActions('for root,d,fs in os.walk(WS):\n    print(root)')).toBe('List files');
+        expect(codeActions('print(inspect.getsource(s.browser.Page.captured)[:1500])')).toBe('Look up how a tool works');
+        expect(codeActions('r = requests.post("https://api.example.com/v1/x", json={})\nopen("out/r.json", "w").write(r.text)')).toBe('Send requests to api.example.com, write r.json');
+        expect(codeActions('# requests.get("https://a.b")\nx = 1')).toBe('');
+        expect(isRawCode('workspace_execute_code', { code: 'x = 1' })).toBe(true);
+        expect(toolTitle('workspace_execute_code', { code: 'x = 1' })).toBe('Python script');
+    });
+
+    it('say why they failed', () => {
+        expect(failureLine(['Traceback (most recent call last):', '  File "x", line 1', 'ModuleNotFoundError: No module named requests', ''])).toBe('ModuleNotFoundError: No module named requests');
+        expect(failureLine(['bash: foo: command not found', 'done'])).toBe('bash: foo: command not found');
+        expect(failureLine([])).toBe('');
+    });
+});
+
+describe('a run that replaces a stopped one', () => {
+    const E = (seq: number, runId: string, type: string, payload: Record<string, unknown> = {}) => ({ id: `y${seq}`, seq, ts: '2026-01-01T00:00:00Z', type, actor: 'system', agentName: null, taskId: null, runId, payload });
+
+    it('is not ended by the late end of the stopped one', () => {
+        const list = [E(1, 'a', 'run.started'), E(2, 'a', 'run.canceled'), E(3, 'b', 'run.created'), E(4, 'b', 'run.started'), E(5, 'b', 'preflight', { status: 'started' }), E(6, 'b', 'tool.start', { callId: 'c', toolName: 'x' }), E(7, 'a', 'run.completed', { status: 'canceled' })];
+        const t = buildTranscript(mergeEvents(new Map(), list));
+        expect([t.isGoing, t.isPlanning]).toEqual([true, true]);
+        expect(t.items.find((i) => i.kind === 'tool')).toMatchObject({ state: 'running' });
+        const over = buildTranscript(mergeEvents(new Map(), [...list, E(8, 'b', 'run.completed', { status: 'completed' })]));
+        expect([over.isGoing, over.isPlanning]).toEqual([false, false]);
+    });
+
+    it('what the open task does, when its sources disagree', () => {
+        const now = (running: boolean | null, isGoing: boolean, asks = false) => ({ running, isGoing, asks });
+        expect(openState('running', now(false, true))).toBe('running');
+        expect(openState('running', now(false, false))).toBe('done');
+        // Just started: the list doesn't have it yet.
+        expect(openState('idle', now(null, true))).toBe('running');
+        expect(openState('idle', now(true, false))).toBe('running');
+        expect(openState('idle', now(null, false))).toBe('idle');
+        // Its last event was never saved: the list knows it ended.
+        expect(openState('failed', now(null, true))).toBe('failed');
+        expect(openState('done', now(false, true))).toBe('done');
+        expect(openState('running', now(true, true, true))).toBe('waiting');
     });
 });
 

@@ -821,8 +821,27 @@ pub fn job_sink(app_tx: mpsc::UnboundedSender<AppEvent>) -> crate::jobs::Sink {
     })
 }
 
+/// Is this frame about a run that a newer one of the chat has replaced? A
+/// stopped run's end can come many seconds after the next one began.
+fn is_of_old_run(thread_id: &str, frame: &Value) -> bool {
+    use std::collections::HashMap;
+    static SEEN: std::sync::Mutex<Option<HashMap<String, Vec<String>>>> = std::sync::Mutex::new(None);
+    let Some(run) = sval(frame, "runId").filter(|r| !r.is_empty()) else { return false };
+    let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+    let runs = seen.get_or_insert_with(HashMap::new).entry(thread_id.to_string()).or_default();
+    if !runs.contains(&run) {
+        runs.push(run);
+        if runs.len() > 50 {
+            runs.remove(0);
+        }
+        return false;
+    }
+    runs.last() != Some(&run)
+}
+
 fn handle_frame(v: Value, app_tx: &mpsc::UnboundedSender<AppEvent>, out_tx: &mpsc::UnboundedSender<String>, workspace_id: Option<&str>, thread_id: &str, observe: bool) {
     let mtype = v.get("type").and_then(|t| t.as_str()).unwrap_or("");
+    let is_old = is_of_old_run(thread_id, &v);
     match mtype {
         "message_sent" => {
             let queued = v.get("queued").and_then(|q| q.as_bool()).unwrap_or(false);
@@ -1159,7 +1178,7 @@ fn handle_frame(v: Value, app_tx: &mpsc::UnboundedSender<AppEvent>, out_tx: &mps
     if let Some(it) = item {
         let _ = app_tx.send(AppEvent::Stream(it));
     }
-    if terminal {
+    if terminal && !is_old {
         // Authoritative run total from metrics (if present).
         if let Some(m) = b.get("metrics").filter(|m| m.is_object()) {
             let credits = m.get("credits_used").and_then(|x| x.as_f64()).unwrap_or(0.0);
@@ -1183,6 +1202,23 @@ fn handle_frame(v: Value, app_tx: &mpsc::UnboundedSender<AppEvent>, out_tx: &mps
 mod concise_args_tests {
     use super::{concise_args, trim_code_preview};
     use serde_json::json;
+
+    #[test]
+    fn the_end_of_a_replaced_run_ends_nothing() {
+        use super::{handle_frame, AppEvent};
+        let (app_tx, mut app_rx) = tokio::sync::mpsc::unbounded_channel();
+        let (out_tx, _out) = tokio::sync::mpsc::unbounded_channel();
+        let mut ends = |kind: &str, run: &str, status: &str| {
+            let frame = json!({"type": "system", "runId": run, "data": {"type": kind, "status": status}});
+            handle_frame(frame, &app_tx, &out_tx, None, "replaced", true);
+            std::iter::from_fn(|| app_rx.try_recv().ok()).filter(|e| matches!(e, AppEvent::RunFinished(_))).count()
+        };
+        assert_eq!(ends("run.started", "a", "running"), 0);
+        assert_eq!(ends("run.started", "b", "running"), 0);
+        // Stopped before "b" began; the server says so only now.
+        assert_eq!(ends("run.completed", "a", "canceled"), 0);
+        assert_eq!(ends("run.completed", "b", "completed"), 1);
+    }
 
     #[test]
     fn code_tool_shows_code_not_json_wrapper() {

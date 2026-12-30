@@ -57,6 +57,8 @@ export interface Transcript {
     /** The question the agent waits on, if any. */
     question?: Question;
     paused?: Paused;
+    /** It works out how to go about it, before its first step. */
+    isPlanning: boolean;
     /** Its last run has begun and not ended, whatever the list of tasks still says. */
     isGoing: boolean;
 }
@@ -129,6 +131,9 @@ export function buildTranscript(events: EventMap): Transcript {
     const questions = new Map<string, Extract<Item, { kind: 'question' }>>();
     let isGoing = false;
     let paused: Paused | undefined;
+    /** The run that began last: a stopped one can say it ended long after. */
+    let run = '';
+    let isPlanning = false;
 
     /** Where an event shows: a sub-agent's own list, or the conversation. */
     const listFor = (e: SavedEvent, p: Record<string, unknown>): Item[] => {
@@ -147,8 +152,11 @@ export function buildTranscript(events: EventMap): Transcript {
         const p = e.payload ?? {};
         const text = str(p.text).trim();
         const [group, step = str(p.status)] = e.type.split('.');
+        if (e.runId && (e.type === 'run.created' || e.type === 'run.started')) run = e.runId;
+        const isOld = !!run && !!e.runId && e.runId !== run;
+        if (!isOld && group === 'preflight') isPlanning = step === 'started';
         // Something came after the pause: it was resumed.
-        if (paused && group !== 'run') {
+        if (paused && group !== 'run' && !isOld) {
             paused = undefined;
             isGoing = true;
         }
@@ -240,8 +248,9 @@ export function buildTranscript(events: EventMap): Transcript {
             isGoing = true;
             paused = undefined;
         }
-        if (e.type === 'run.failed' || e.type === 'run.canceled' || e.type === 'run.completed') {
+        if (!isOld && (e.type === 'run.failed' || e.type === 'run.canceled' || e.type === 'run.completed')) {
             isGoing = false;
+            isPlanning = false;
             const metrics = (p.metrics ?? {}) as Record<string, unknown>;
             // Paused for an answer, it goes on with the answer.
             const isPaused = p.status === 'interrupted' && metrics.paused_reason === 'stale' && !!e.runId;
@@ -269,7 +278,7 @@ export function buildTranscript(events: EventMap): Transcript {
     });
 
     const open = [...questions.values()].filter((q) => q.state === 'requested').pop();
-    return { items, question: open?.question, paused, isGoing };
+    return { items, question: open?.question, paused, isPlanning, isGoing };
 }
 
 /** Text still being written, by who writes it ('' is the main agent). */
@@ -332,7 +341,7 @@ function span(items: Item[]): number {
 export function splitWork(blocks: Block[], pending: Set<string>): { work: Block[]; shown: Block[] } {
     const answer = blocks.reduce((last, b, i) => (b.kind === 'text' ? i : last), -1);
     const isWork = (b: Block, i: number) =>
-        b.kind === 'steps' || b.kind === 'agent' || (b.kind === 'plan' && answer >= 0) || (b.kind === 'text' && i !== answer) || (b.kind === 'question' && b.state !== 'requested') || (b.kind === 'approval' && !pending.has(b.id));
+        b.kind === 'steps' || b.kind === 'agent' || (b.kind === 'plan' && blocks.some((o) => o.kind === 'steps' || o.kind === 'agent' || o.kind === 'text')) || (b.kind === 'text' && i !== answer) || (b.kind === 'question' && b.state !== 'requested') || (b.kind === 'approval' && !pending.has(b.id));
     return { work: blocks.filter(isWork), shown: blocks.filter((b, i) => !isWork(b, i)) };
 }
 

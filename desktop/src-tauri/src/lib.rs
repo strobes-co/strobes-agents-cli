@@ -191,6 +191,11 @@ fn job_output(app: App<'_>, id: u32) -> Vec<String> {
 }
 
 #[tauri::command]
+fn job_script(app: App<'_>, id: u32) -> Option<chats::Script> {
+    app.chats.job_script(id)
+}
+
+#[tauri::command]
 fn job_stop(id: u32) -> bool {
     strobes_core::jobs::kill(id)
 }
@@ -270,8 +275,14 @@ async fn list_browsers(workspace_id: String) -> Res<Vec<browsers::BrowserInfo>> 
 
 /// The person opens one themselves, to sign in somewhere before an agent goes on.
 #[tauri::command]
-async fn browser_open(workspace_id: String) -> Res<String> {
-    browsers::start(&backend::uuid(&workspace_id)?, "default").await
+async fn browser_open(workspace_id: String, name: String) -> Res<String> {
+    browsers::start(&backend::uuid(&workspace_id)?, name.trim()).await
+}
+
+/// Browsers used before and closed now: opened again, they are still signed in.
+#[tauri::command]
+async fn browser_saved(workspace_id: String) -> Res<Vec<String>> {
+    Ok(browsers::saved(&backend::uuid(&workspace_id)?).await)
 }
 
 /// Browsers being shown, by the id the page made up for each.
@@ -537,6 +548,7 @@ pub fn run() {
             workflow_action,
             jobs,
             job_output,
+            job_script,
             job_stop,
             open_link,
             open_folder,
@@ -550,6 +562,7 @@ pub fn run() {
             upload,
             list_browsers,
             browser_open,
+            browser_saved,
             browser_watch,
             browser_unwatch,
             browser_input,

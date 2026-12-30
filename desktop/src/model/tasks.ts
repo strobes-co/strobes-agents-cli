@@ -30,6 +30,19 @@ export const STATE_LABEL: Record<TaskState, string> = {
 
 export const stateOf = (status: string): TaskState => STATE_BY_STATUS[status.toLowerCase()] ?? 'idle';
 
+/**
+ * What the open task is doing, from what is known of it: its own connection
+ * (`running`, null when there is none), its saved events, and the list of
+ * tasks, which is read less often and leaves out one that has just begun.
+ */
+export function openState(listed: TaskState, now: { asks: boolean; running: boolean | null; isGoing: boolean }): TaskState {
+    if (now.asks) return 'waiting';
+    if (now.running) return 'running';
+    const isListed = listed === 'running' || listed === 'queued';
+    if (now.running === false) return isListed ? (now.isGoing ? 'running' : 'done') : listed;
+    return now.isGoing && (listed === 'queued' || listed === 'idle') ? 'running' : listed;
+}
+
 export const isOpen = (state: TaskState) => state === 'waiting' || state === 'running' || state === 'queued';
 
 /** Chats started on the web are stored as "Task: <first words>". */
