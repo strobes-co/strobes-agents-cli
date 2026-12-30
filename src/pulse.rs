@@ -977,7 +977,10 @@ fn handle_frame(v: Value, app_tx: &mpsc::UnboundedSender<AppEvent>, out_tx: &mps
 
     // Nobody waits for it any more: its run was stopped, or its time was up.
     if etype == "tool" && status.as_deref() == Some("local_cancel") {
-        crate::jobs::cancel_call(&sval(&b, "requestId").unwrap_or_default());
+        match sval(&b, "requestId").filter(|r| !r.is_empty()) {
+            Some(r) => crate::jobs::cancel_call(&r),
+            None => crate::jobs::kill_waiting(thread_id),
+        }
         return;
     }
 
