@@ -234,7 +234,10 @@ fn is_alive(_pid: u32) -> bool {
 
 #[cfg(not(unix))]
 fn end_group(pid: u32, _hard: bool) {
-    let _ = std::process::Command::new("taskkill")
+    let mut end = std::process::Command::new("taskkill");
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(&mut end, 0x0800_0000);
+    let _ = end
         .args(["/PID", &pid.to_string(), "/T", "/F"])
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
@@ -296,6 +299,7 @@ pub async fn run_streaming(mut cmd: Command, ctx: Option<RunCtx>, sandbox: &Path
     cmd.stdout(Stdio::piped()).stderr(Stdio::piped()).stdin(Stdio::null());
     #[cfg(unix)]
     cmd.process_group(0);
+    crate::local::unseen(&mut cmd);
     let mut child = match cmd.spawn() {
         Ok(c) => c,
         Err(e) => return RunOutput { output: String::new(), exit_code: None, error: Some(format!("spawn failed: {e}")) },
@@ -471,9 +475,14 @@ mod tests {
     use super::*;
 
     fn sh(cmd: &str) -> Command {
-        let mut c = Command::new("/bin/sh");
-        c.arg("-c").arg(cmd);
-        c
+        #[cfg(windows)]
+        return crate::local::shell(cmd);
+        #[cfg(not(windows))]
+        {
+            let mut c = Command::new("/bin/sh");
+            c.arg("-c").arg(cmd);
+            c
+        }
     }
 
     fn ctx(lines: Arc<Mutex<Vec<String>>>) -> RunCtx {
@@ -507,7 +516,7 @@ mod tests {
             let c = RunCtx { call_id: "k".into(), thread_id: "t".into(), turn: 0, label: "killtest".into(), sink: Arc::new(|_| {}) };
             run_streaming(sh("echo started; sleep 30 & sleep 30; echo never"), Some(c), &dir).await
         });
-        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        tokio::time::sleep(std::time::Duration::from_millis(1000)).await;
         let id = list().into_iter().find(|j| j.running() && j.command == "killtest").map(|j| j.id).unwrap();
         assert!(kill(id));
         let r = tokio::time::timeout(std::time::Duration::from_secs(5), h).await.unwrap().unwrap();
@@ -522,9 +531,9 @@ mod tests {
         let d2 = dir.clone();
         let h = tokio::spawn(async move {
             let c = RunCtx { call_id: "bg".into(), thread_id: "t".into(), turn: 0, label: "bgtest".into(), sink: Arc::new(|_| {}) };
-            run_streaming(sh("echo first; sleep 1; echo second"), Some(c), &d2).await
+            run_streaming(sh("echo first; sleep 3; echo second"), Some(c), &d2).await
         });
-        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        tokio::time::sleep(std::time::Duration::from_millis(1000)).await;
         // Detach this test's job specifically (other tests may run jobs too).
         let id = list().into_iter().find(|j| j.running() && j.command == "bgtest").map(|j| j.id).expect("bg job");
         {
@@ -534,7 +543,7 @@ mod tests {
         }
         let r = tokio::time::timeout(std::time::Duration::from_secs(2), h).await.unwrap().unwrap();
         assert!(r.output.contains("first") && r.output.contains(&format!("job #{id}")));
-        tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+        tokio::time::sleep(std::time::Duration::from_millis(3500)).await;
         let job = list().into_iter().find(|j| j.id == id).unwrap();
         assert!(!job.running() && job.background);
         assert!(tail(id, 10).iter().any(|l| l == "second"));

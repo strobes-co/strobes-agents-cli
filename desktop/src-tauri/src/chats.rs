@@ -335,6 +335,9 @@ impl Chats {
                 }
             };
             tokio::select! {
+                // What a frame says comes before what follows from it: a run that
+                // stops to ask would else be told as finished.
+                biased;
                 frame = raw_rx.recv() => {
                     let Some(frame) = frame else { break };
                     // The keep-alive's answer says nothing about the run.

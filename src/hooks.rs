@@ -94,10 +94,16 @@ const NO_ANSWER: i32 = -1;
 
 /// Run one hook; (exit code, stderr).
 async fn run(hook: &Hook, payload: &Value) -> (i32, String) {
-    let mut cmd = tokio::process::Command::new("sh");
-    cmd.arg("-c")
-        .arg(&hook.command)
-        .current_dir(crate::project::root())
+    #[cfg(not(windows))]
+    let mut cmd = {
+        let mut c = tokio::process::Command::new("sh");
+        c.arg("-c").arg(&hook.command);
+        c
+    };
+    #[cfg(windows)]
+    let mut cmd = crate::local::shell(&hook.command);
+    crate::local::unseen(&mut cmd);
+    cmd.current_dir(crate::project::root())
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::piped())

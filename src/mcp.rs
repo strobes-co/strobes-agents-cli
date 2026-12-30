@@ -479,10 +479,36 @@ impl Conn {
     }
 }
 
+/// The program itself. Windows finds only .exe files by name, and `npx`, which
+/// most servers start with, is npx.cmd.
+#[cfg(windows)]
+fn program(command: &str, env: &HashMap<String, String>) -> PathBuf {
+    let given = PathBuf::from(command);
+    let is_whole = given.extension().is_some_and(|e| ["exe", "cmd", "bat"].iter().any(|k| e.eq_ignore_ascii_case(k)));
+    if is_whole || given.components().count() > 1 {
+        return given;
+    }
+    let path = env.iter().find(|(k, _)| k.eq_ignore_ascii_case("path")).map(|(_, v)| std::ffi::OsString::from(v)).or_else(|| std::env::var_os("PATH")).unwrap_or_default();
+    let folders: Vec<PathBuf> = std::env::split_paths(&path).collect();
+    folders.iter().flat_map(|f| ["exe", "cmd", "bat"].map(|e| f.join(format!("{command}.{e}")))).find(|p| p.is_file()).unwrap_or(given)
+}
+
+#[cfg(not(windows))]
+fn program(command: &str, _: &HashMap<String, String>) -> PathBuf {
+    PathBuf::from(command)
+}
+
+/// Lets go of all servers, which ends them. On Windows a program can't end while
+/// one it reads from still runs.
+pub fn stop_all() {
+    registry().write().unwrap_or_else(|e| e.into_inner()).clear();
+}
+
 async fn connect(cfg: &ServerConfig) -> Result<Arc<Conn>> {
     let transport = match &cfg.spec {
         Spec::Stdio { command, args, env } => {
-            let mut cmd = tokio::process::Command::new(command);
+            let mut cmd = tokio::process::Command::new(program(command, env));
+            crate::local::unseen(&mut cmd);
             cmd.args(args)
                 .envs(env)
                 .current_dir(crate::project::root())
@@ -872,5 +898,6 @@ for line in sys.stdin:
         let out = call("mcp__t__echo", &json!({"text": "hello", "_thread_id": "x"})).await.unwrap();
         assert_eq!(out, "echo: hello");
         assert!(client_tools().iter().any(|t| t["name"] == "mcp__t__echo"));
+        stop_all();
     }
 }

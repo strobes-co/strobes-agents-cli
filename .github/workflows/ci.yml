@@ -28,6 +28,7 @@ jobs:
   windows:
     name: Build (windows-latest)
     runs-on: windows-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable

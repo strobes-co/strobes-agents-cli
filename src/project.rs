@@ -190,7 +190,8 @@ fn collect_files(base: &Path, dir: &Path, out: &mut Vec<String>) {
         if p.is_dir() {
             collect_files(base, &p, out);
         } else if let Ok(rel) = p.strip_prefix(base) {
-            out.push(rel.display().to_string());
+            // As they are written everywhere else, on Windows too.
+            out.push(rel.components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/"));
         }
         if out.len() >= 500 {
             return;

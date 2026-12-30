@@ -1077,6 +1077,7 @@ async fn main() -> Result<()> {
     let result = run().await;
     // Results still on their way to the workspace.
     wsync::finish(std::time::Duration::from_secs(60)).await;
+    mcp::stop_all();
     result
 }
 

@@ -161,6 +161,14 @@ fn shell_quote(v: &str) -> String {
     format!("'{}'", v.replace('\'', "'\\''"))
 }
 
+/// No console window of its own on Windows: the desktop app has none to share, and
+/// each command would flash one.
+pub(crate) fn unseen(cmd: &mut Command) -> &mut Command {
+    #[cfg(windows)]
+    cmd.creation_flags(0x0800_0000);
+    cmd
+}
+
 /// Git's Bash on Windows. Agents write for a Unix shell and aren't told which
 /// computer it is; `cmd` knows neither `;` nor `ls`. Not the `bash` on PATH: that
 /// can be WSL's, which has other files and programs.
@@ -178,7 +186,7 @@ fn git_bash() -> Option<std::path::PathBuf> {
 }
 
 #[cfg(windows)]
-fn shell(command: &str) -> Command {
+pub(crate) fn shell(command: &str) -> Command {
     match git_bash() {
         Some(bash) => {
             let mut c = Command::new(bash);
@@ -196,7 +204,7 @@ fn shell(command: &str) -> Command {
 }
 
 #[cfg(not(windows))]
-fn shell(command: &str) -> Command {
+pub(crate) fn shell(command: &str) -> Command {
     let mut c = Command::new("/bin/bash");
     c.arg("-lc").arg(command);
     c
