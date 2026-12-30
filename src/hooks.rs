@@ -109,10 +109,23 @@ async fn run(hook: &Hook, payload: &Value) -> (i32, String) {
         .stderr(std::process::Stdio::piped())
         .kill_on_drop(true);
     let Ok(mut child) = cmd.spawn() else { return (NO_ANSWER, format!("could not run hook `{}`", hook.command)) };
-    if let Some(mut stdin) = child.stdin.take() {
-        let _ = stdin.write_all(payload.to_string().as_bytes()).await;
-    }
-    match tokio::time::timeout(TIMEOUT, child.wait_with_output()).await {
+    let stdin = child.stdin.take();
+    let told = async {
+        // Dropped at the end: it reads up to there.
+        if let Some(mut stdin) = stdin {
+            let _ = stdin.write_all(payload.to_string().as_bytes()).await;
+        }
+    };
+    // At once, as one may answer without reading what it is told, or not all.
+    let answer = async {
+        let answer = child.wait_with_output();
+        tokio::pin!(answer);
+        tokio::select! {
+            a = &mut answer => a,
+            _ = told => answer.await,
+        }
+    };
+    match tokio::time::timeout(TIMEOUT, answer).await {
         Ok(Ok(out)) => (out.status.code().unwrap_or(1), String::from_utf8_lossy(&out.stderr).trim().to_string()),
         Ok(Err(e)) => (NO_ANSWER, e.to_string()),
         Err(_) => (NO_ANSWER, format!("hook `{}` timed out", hook.command)),
@@ -188,6 +201,11 @@ mod tests {
         assert_eq!(run(&block, &p).await, (2, "prod is out of scope".into()));
         let ok = payload("PreToolUse", "execute_command", &json!({"command": "nmap staging"}));
         assert_eq!(run(&block, &ok).await.0, 0);
+        // One that reads nothing of a payload larger than a pipe holds.
+        let big = payload("PreToolUse", "execute_command", &json!({"command": "x".repeat(1_000_000)}));
+        let deaf = Hook { matcher: "*".into(), command: "echo no >&2; exit 2".into() };
+        assert_eq!(run(&deaf, &big).await, (2, "no".into()));
+        assert_eq!(run(&block, &big).await.0, 0);
         let missing = Hook { matcher: "*".into(), command: "./no-such-guard.sh".into() };
         assert!(matches!(run(&missing, &ok).await.0, 126 | 127));
     }

@@ -3,6 +3,7 @@
 
 use serde::Serialize;
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
@@ -65,13 +66,27 @@ impl Active {
     }
 }
 
+struct Working {
+    profile: Profile,
+    api: Arc<ApiClient>,
+    /// Tells a terminal that this app serves the organization's workflows.
+    _here: pulse::RunsHere,
+}
+
 pub struct Backend {
     active: RwLock<Active>,
     /// Answers for the models on this computer, for whoever is signed in.
     serving: Mutex<Option<(Profile, Arc<local_models::Serving>)>>,
     login: Mutex<Option<DeviceLogin>>,
     pub chats: Arc<Chats>,
-    has_workflow: AtomicBool,
+    /// Accounts with a workflow that runs here, by organization: it goes on while
+    /// another one is shown.
+    working: Mutex<HashMap<String, Working>>,
+    /// Held while the server is told that this computer is there.
+    telling: tokio::sync::Mutex<()>,
+    is_leaving: AtomicBool,
+    /// Wakes `follow` when there is something new to look for.
+    pub news: tokio::sync::Notify,
     /// One upload at a time: each looks for a free name first.
     uploading: tokio::sync::Mutex<()>,
 }
@@ -105,6 +120,8 @@ pub struct Login {
 pub struct Job {
     id: u32,
     thread_id: String,
+    /// None for one whose task isn't known here any more.
+    workspace_id: Option<String>,
     command: String,
     running: bool,
     stopped: bool,
@@ -242,7 +259,7 @@ impl Backend {
     }
 
     pub fn with_profile(sink: Arc<dyn Sink>, name: String, profile: Profile) -> Self {
-        Self { active: RwLock::new(Active::new(name, profile)), serving: Mutex::new(None), login: Mutex::new(None), chats: Chats::new(sink), has_workflow: AtomicBool::new(false), uploading: Default::default() }
+        Self { active: RwLock::new(Active::new(name, profile)), serving: Mutex::new(None), login: Mutex::new(None), chats: Chats::new(sink), working: Mutex::default(), telling: Default::default(), is_leaving: AtomicBool::new(false), news: Default::default(), uploading: Default::default() }
     }
 
     fn profile(&self) -> Profile {
@@ -264,6 +281,7 @@ impl Backend {
         // Nothing goes on answering for the one before.
         *self.serving.lock().unwrap_or_else(|e| e.into_inner()) = None;
         session::remember(name);
+        self.news.notify_one();
         self.session()
     }
 
@@ -418,7 +436,9 @@ impl Backend {
 
     pub fn sign_out(&self) -> Res<SessionInfo> {
         let name = self.active.read().unwrap_or_else(|e| e.into_inner()).name.clone();
-        self.chats.sign_out(&self.profile());
+        let profile = self.profile();
+        self.working().remove(&profile.org_id);
+        self.chats.sign_out(&profile);
         session::sign_out(&name).map_err(text)?;
         let next = Config::load().tenants().into_iter().next().unwrap_or(name);
         Ok(self.switch(&next))
@@ -465,7 +485,7 @@ impl Backend {
             "findings" => format!("/cli/workspaces/{}/findings/?limit=1000", ws()?),
             "approvals" => format!("/cli/workspaces/{}/approvals/?state=pending&limit=200", ws()?),
             "credits" => format!("/cli/credits/?workspace_id={}", ws()?),
-            "workflow" => format!("/cli/workspaces/{}/workflow/", ws()?),
+            "workflow" => format!("/cli/workspaces/{}/workflow/?device={}", ws()?, local_models::device()),
             "models" => "/cli/models/".into(),
             // Across the organization, for the sidebar.
             "runs" => "/cli/runs/?active=true&limit=200".into(),
@@ -638,8 +658,10 @@ impl Backend {
     /// On this computer: the server starts its tasks, and `follow` connects them.
     pub async fn start_workflow(&self, workspace_id: &str, slug: &str, name: &str, variables: &Value) -> Res<Value> {
         let workspace_id = uuid(workspace_id)?;
-        let started = local_work::start(&*self.api()?, &workspace_id, slug, variables).await.map_err(text)?;
-        self.has_workflow.store(true, Ordering::Relaxed);
+        let (profile, api) = (self.profile(), self.api()?);
+        let started = local_work::start(&api, &workspace_id, slug, variables).await.map_err(text)?;
+        self.is_working(profile, api, true);
+        self.news.notify_one();
         if let Some(setup) = started["setupThreadId"].as_str() {
             // It waits for this one, which may be going on already.
             if !matches!(started["setupStatus"].as_str(), Some("queued" | "running" | "interrupted")) {
@@ -649,18 +671,57 @@ impl Backend {
         Ok(started)
     }
 
+    fn working(&self) -> std::sync::MutexGuard<'_, HashMap<String, Working>> {
+        self.working.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn is_working(&self, profile: Profile, api: Arc<ApiClient>, is: bool) {
+        let org = profile.org_id.clone();
+        let mut all = self.working();
+        if !is {
+            all.remove(&org);
+        } else if all.get(&org).is_none_or(|w| w.profile != profile) {
+            let _here = pulse::RunsHere::mark(&local_work::mark_of(&org));
+            all.insert(org, Working { profile, api, _here });
+        }
+    }
+
+    /// The account that is shown, and the others with a workflow that runs here.
+    pub fn accounts(&self) -> Vec<(Profile, Arc<ApiClient>)> {
+        let shown = self.api().ok().map(|api| (self.profile(), api));
+        let org = shown.as_ref().map(|(p, _)| p.org_id.clone());
+        let others: Vec<_> = self.working().values().filter(|w| Some(&w.profile.org_id) != org.as_ref()).map(|w| (w.profile.clone(), w.api.clone())).collect();
+        shown.into_iter().chain(others).collect()
+    }
+
     /// The tasks of workflows that run here, and that this computer is there.
-    pub async fn local_work(&self, is_leaving: bool) -> anyhow::Result<Value> {
-        let api = self.api().map_err(|e| anyhow::anyhow!(e))?;
-        let found = local_work::look(&api, is_leaving).await?;
-        self.has_workflow.store(found["workflows"].as_u64().unwrap_or(0) > 0, Ordering::Relaxed);
+    pub async fn local_work(&self, profile: &Profile, api: &Arc<ApiClient>) -> anyhow::Result<Value> {
+        let _one = self.telling.lock().await;
+        // Else it went on with what was just paused for leaving.
+        anyhow::ensure!(!self.is_leaving.load(Ordering::SeqCst), "the app is closing");
+        let found = local_work::look(api, false).await?;
+        self.is_working(profile.clone(), api.clone(), found["workflows"].as_u64().unwrap_or(0) > 0);
         Ok(found)
     }
 
+    /// The workflows here wait until this computer is back.
+    pub async fn leave(&self) {
+        self.is_leaving.store(true, Ordering::SeqCst);
+        let _one = self.telling.lock().await;
+        let all: Vec<Working> = self.working().drain().map(|(_, w)| w).collect();
+        // One a terminal here goes on with isn't left alone.
+        let served = pulse::served_beside(&local_work::mark_of(""));
+        futures_util::future::join_all(all.iter().filter(|w| !served.contains(&w.profile.org_id)).map(|w| local_work::leave_all_but(&w.api, &served))).await;
+    }
+
     pub async fn run_here(&self, workspace_id: &str, thread_id: &str, title: &str) -> Res<()> {
-        let (profile, workspace_id) = (self.profile(), uuid(workspace_id)?);
+        self.run_here_as(&self.profile(), workspace_id, thread_id, title).await
+    }
+
+    pub async fn run_here_as(&self, profile: &Profile, workspace_id: &str, thread_id: &str, title: &str) -> Res<()> {
+        let workspace_id = uuid(workspace_id)?;
         jobs::allow_thread(thread_id);
-        let target = Target { profile: &profile, workspace_id: &workspace_id, thread_id: &uuid(thread_id)?, title };
+        let target = Target { profile, workspace_id: &workspace_id, thread_id: &uuid(thread_id)?, title };
         self.chats.attach(target).await.map_err(|e| format!("Couldn't connect to the task: {e:#}"))
     }
 
@@ -867,13 +928,13 @@ impl Backend {
     // ---- Commands on this machine ----
 
     pub fn has_workflow(&self) -> bool {
-        self.has_workflow.load(Ordering::Relaxed)
+        !self.working().is_empty()
     }
 
     /// Tasks or commands go on here that quitting would end.
     pub fn is_busy(&self) -> bool {
         // Between two tasks of a workflow nothing is attached.
-        self.has_workflow.load(Ordering::Relaxed) || !self.chats.attached().is_empty() || jobs::list().iter().any(|j| j.running())
+        self.has_workflow() || !self.chats.attached().is_empty() || jobs::list().iter().any(|j| j.running())
     }
 
     pub fn jobs(&self) -> Vec<Job> {
@@ -885,6 +946,7 @@ impl Backend {
                 running: j.running(),
                 seconds: j.finished.unwrap_or_else(std::time::Instant::now).duration_since(j.started).as_secs(),
                 id: j.id,
+                workspace_id: self.chats.workspace_of(&j.thread_id),
                 thread_id: j.thread_id,
                 command: j.command,
                 stopped: j.stopped,

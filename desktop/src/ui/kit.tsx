@@ -204,6 +204,19 @@ export const Menu: React.FC<MenuProps> = ({ label, trigger, groups, align = 'sta
     }, [isOpen]);
 
     const onKeyDown = (e: React.KeyboardEvent) => {
+        const below = list.current?.querySelector<HTMLElement>('.menu__footer');
+        const isBelow = !!below?.contains(document.activeElement);
+        if (e.key === 'Tab' && below) {
+            e.preventDefault();
+            e.stopPropagation();
+            const to = isBelow ? list.current?.querySelector<HTMLElement>('[role="menuitemradio"][aria-checked="true"], [role="menuitemradio"]') : below.querySelector<HTMLElement>('[aria-checked="true"], button');
+            return to?.focus();
+        }
+        if (isBelow && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
+            e.preventDefault();
+            const all = [...below!.querySelectorAll<HTMLElement>('button')];
+            return all[(all.indexOf(document.activeElement as HTMLElement) + (e.key === 'ArrowRight' ? 1 : -1) + all.length) % all.length]?.focus();
+        }
         if (e.key === 'Escape' || e.key === 'Tab') {
             e.preventDefault();
             e.stopPropagation();
@@ -386,6 +399,8 @@ export const Dialog: React.FC<{
         const el = box.current;
         (el?.querySelector<HTMLElement>('[autofocus], input, textarea') ?? el)?.focus();
         const onKey = (e: KeyboardEvent) => {
+            // One over it has the keys.
+            if ([...document.querySelectorAll('[role="dialog"]')].at(-1) !== el) return;
             if (e.key === 'Escape') {
                 e.stopPropagation();
                 closeRef.current();

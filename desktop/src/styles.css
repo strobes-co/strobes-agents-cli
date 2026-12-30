@@ -485,6 +485,7 @@ kbd { margin-inline-start: 8px; color: var(--text-3); font: inherit; }
 .composer__bar { display: flex; align-items: center; gap: 8px; padding: 8px; }
 .composer__bar .icon-btn, .composer .menu-btn { border-color: var(--line-2); }
 .composer__bar .icon-btn:hover:not(:disabled), .composer .menu-btn:hover { border-color: var(--strong); }
+.cut { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .composer .menu-btn { min-width: 0; flex-shrink: 1; overflow: hidden; }
 .composer__files { display: flex; flex-wrap: wrap; gap: 8px; padding: 8px 8px 0; overflow: hidden; }
 .chip { display: flex; align-items: center; gap: 8px; max-width: 240px; height: 24px; padding: 0 4px 0 8px; overflow: hidden; font-size: 12px; text-overflow: ellipsis; white-space: nowrap; background: var(--layer-2); }
@@ -788,7 +789,7 @@ body:has(.palette) #root { filter: blur(12px); }
 .palette__list small { flex: none; max-width: 200px; overflow: hidden; color: var(--text-3); text-overflow: ellipsis; white-space: nowrap; }
 
 .setting { display: flex; align-items: center; gap: 32px; padding: 16px 0; border-bottom: 1px solid var(--line-2); }
-.setting > div:first-child { flex: 1; }
+.setting > div:first-child { flex: 1; min-width: 0; }
 .setting p { margin-top: 4px; color: var(--text-2); line-height: 1.42857; }
 .dialog .version { padding-top: 16px; color: var(--text-3); font-size: 12px; }
 

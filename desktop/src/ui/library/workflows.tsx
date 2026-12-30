@@ -8,7 +8,7 @@ import { Button, Confirm, IconButton, Segments, Select, Spinner, type Ask } from
 import { familiesOf, usual } from '../../model/launch';
 import { forgetTemplates } from '../launcher';
 import { useToasts } from '../toasts';
-import { Field, Item, Split, Title, useLoad, Waiting } from './common';
+import { Field, Item, Several, Split, Title, useLoad, Waiting } from './common';
 
 type Whose = 'org' | 'system';
 const isOrg = (slug: string) => slug.startsWith('custom:');
@@ -73,7 +73,7 @@ const Editor: React.FC<{ start: WorkflowSpec; overwrite: string | null; onClose:
         <form className="editor" onSubmit={(e) => void save(e)}>
             <Field label="Name"><input value={spec.name} placeholder="Quarterly API review" onChange={(e) => setSpec({ ...spec, name: e.target.value })} /></Field>
             <Field label="Description"><textarea rows={2} value={spec.description} onChange={(e) => setSpec({ ...spec, description: e.target.value })} /></Field>
-            <Field label="Asked for at each run" note="Names separated by commas. In a task, {target} stands for what was entered."><input value={spec.required_variables.join(', ')} onChange={(e) => setSpec({ ...spec, required_variables: e.target.value.split(',').map((v) => v.trimStart()) })} /></Field>
+            <Field label="Asked for at each run" note="Names separated by commas. In a task, {target} stands for what was entered."><Several value={spec.required_variables} onChange={(required_variables) => setSpec({ ...spec, required_variables })} /></Field>
             {spec.phases.map((p, i) => (
                 <fieldset key={i} className="phase">
                     <legend>Phase {i + 1}</legend>

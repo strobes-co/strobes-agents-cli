@@ -16,7 +16,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
@@ -43,6 +43,10 @@ pub struct RunCtx {
     pub turn: u64,
     pub label: String,
     pub sink: Sink,
+    /// Its output is read by a program: no notes for a reader in it.
+    pub plain: bool,
+    /// Ended after this, unless the user moved it to the background.
+    pub timeout: Option<Duration>,
 }
 
 #[derive(Debug, Clone)]
@@ -115,6 +119,35 @@ pub fn kill(id: u32) -> bool {
         Some(tx) => tx.send(()).is_ok(),
         None => false,
     }
+}
+
+/// Requests the server no longer waits for, latest last.
+static CANCELLED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// Ends the command of a request, also one that is still getting ready.
+pub fn cancel_call(call_id: &str) {
+    if call_id.is_empty() {
+        return;
+    }
+    {
+        let mut all = CANCELLED.lock().unwrap_or_else(|e| e.into_inner());
+        all.push(call_id.to_string());
+        if all.len() > 100 {
+            all.remove(0);
+        }
+    }
+    let ids: Vec<u32> = list().iter().filter(|j| j.running() && !j.background && j.call_id == call_id).map(|j| j.id).collect();
+    ids.into_iter().for_each(|id| {
+        kill(id);
+    });
+}
+
+/// Ends what an agent waited for in a chat whose run is over.
+pub fn kill_waiting(thread_id: &str) {
+    let ids: Vec<u32> = list().iter().filter(|j| j.running() && !j.background && j.thread_id == thread_id).map(|j| j.id).collect();
+    ids.into_iter().for_each(|id| {
+        kill(id);
+    });
 }
 
 /// Interrupt: stop every job the agent is waiting on.
@@ -286,6 +319,32 @@ fn kill_group(pid: Option<u32>) {
     }
 }
 
+/// How long a command that ended may take to hand over its last output.
+const LAST_WORDS: Duration = Duration::from_millis(700);
+
+async fn until(at: Option<tokio::time::Instant>) {
+    match at {
+        Some(at) => tokio::time::sleep_until(at).await,
+        None => std::future::pending().await,
+    }
+}
+
+/// The next line, also of a program that writes other than UTF-8. None at the end.
+pub async fn next_line(from: &mut (impl tokio::io::AsyncBufRead + Unpin)) -> Option<String> {
+    let mut line = Vec::new();
+    match from.read_until(b'\n', &mut line).await {
+        Ok(n) if n > 0 => {}
+        _ => return None,
+    }
+    if line.last() == Some(&b'\n') {
+        line.pop();
+        if line.last() == Some(&b'\r') {
+            line.pop();
+        }
+    }
+    Some(String::from_utf8_lossy(&line).into_owned())
+}
+
 /// Result of a streamed run.
 pub struct RunOutput {
     pub output: String,
@@ -338,7 +397,8 @@ pub async fn run_streaming(mut cmd: Command, ctx: Option<RunCtx>, sandbox: &Path
     };
 
     // Stopped in the moment before there was a job to stop.
-    if is_quitting() || ctx.as_ref().is_some_and(|c| !c.thread_id.is_empty() && may_run(&c.thread_id) != Some(c.turn)) {
+    let is_cancelled = CANCELLED.lock().unwrap_or_else(|e| e.into_inner()).contains(&call_id) && !call_id.is_empty();
+    if is_cancelled || is_quitting() || ctx.as_ref().is_some_and(|c| !c.thread_id.is_empty() && may_run(&c.thread_id) != Some(c.turn)) {
         kill(id);
     }
 
@@ -347,8 +407,8 @@ pub async fn run_streaming(mut cmd: Command, ctx: Option<RunCtx>, sandbox: &Path
     if let Some(out) = child.stdout.take() {
         let tx = line_tx.clone();
         tokio::spawn(async move {
-            let mut lines = BufReader::new(out).lines();
-            while let Ok(Some(l)) = lines.next_line().await {
+            let mut from = BufReader::new(out);
+            while let Some(l) = next_line(&mut from).await {
                 if tx.send(l).is_err() {
                     break;
                 }
@@ -358,8 +418,8 @@ pub async fn run_streaming(mut cmd: Command, ctx: Option<RunCtx>, sandbox: &Path
     if let Some(err) = child.stderr.take() {
         let tx = line_tx.clone();
         tokio::spawn(async move {
-            let mut lines = BufReader::new(err).lines();
-            while let Ok(Some(l)) = lines.next_line().await {
+            let mut from = BufReader::new(err);
+            while let Some(l) = next_line(&mut from).await {
                 if tx.send(l).is_err() {
                     break;
                 }
@@ -374,24 +434,41 @@ pub async fn run_streaming(mut cmd: Command, ctx: Option<RunCtx>, sandbox: &Path
             (c.sink)(JobEvent::Line { call_id: c.call_id.clone(), line: line.to_string() });
         }
     };
+    let is_plain = ctx.as_ref().is_some_and(|c| c.plain);
+    let limit = ctx.as_ref().and_then(|c| c.timeout).map(|t| tokio::time::Instant::now() + t);
     let mut streams_open = true;
+    // It ended, but something it started still holds its output open.
+    let mut ended: Option<(Option<i32>, tokio::time::Instant)> = None;
     loop {
-        tokio::select! {
-            l = line_rx.recv(), if streams_open => match l {
-                Some(l) => {
-                    emit(&l);
-                    buf.push_str(&l);
-                    buf.push('\n');
+        if let (Some((exit, _)), false) = (ended, streams_open) {
+            update(id, |j| { j.finished = Some(Instant::now()); j.exit = exit; });
+            reg().lock().unwrap().ctl.remove(&id);
+            return RunOutput { output: buf.trim_end().to_string(), exit_code: exit, error: None };
+        }
+        // Why it is killed, or None for one that goes on in the background.
+        let why = tokio::select! {
+            l = line_rx.recv(), if streams_open => {
+                match l {
+                    Some(l) => {
+                        emit(&l);
+                        buf.push_str(&l);
+                        buf.push('\n');
+                    }
+                    None => streams_open = false,
                 }
-                None => streams_open = false,
-            },
-            status = child.wait(), if !streams_open => {
-                let exit = status.ok().and_then(|s| s.code());
-                update(id, |j| { j.finished = Some(Instant::now()); j.exit = exit; });
-                reg().lock().unwrap().ctl.remove(&id);
-                return RunOutput { output: buf.trim_end().to_string(), exit_code: exit, error: None };
+                continue;
             }
-            _ = &mut kill_rx => {
+            status = child.wait(), if ended.is_none() => {
+                ended = Some((status.ok().and_then(|s| s.code()), tokio::time::Instant::now() + LAST_WORDS));
+                continue;
+            }
+            _ = until(ended.map(|e| e.1)) => None,
+            _ = &mut detach_rx => None,
+            _ = until(limit), if ended.is_none() => Some("[stopped: it reached its time limit]"),
+            _ = &mut kill_rx => Some("[stopped by the user]"),
+        };
+        match why {
+            Some(why) => {
                 kill_group(pid);
                 let exit = child.wait().await.ok().and_then(|s| s.code());
                 // Drain what was already buffered.
@@ -402,10 +479,11 @@ pub async fn run_streaming(mut cmd: Command, ctx: Option<RunCtx>, sandbox: &Path
                 update(id, |j| { j.finished = Some(Instant::now()); j.exit = exit; j.stopped = true; });
                 reg().lock().unwrap().ctl.remove(&id);
                 let mut out = buf.trim_end().to_string();
-                out.push_str("\n[stopped by the user]");
-                return RunOutput { output: out, exit_code: exit, error: None };
+                out.push('\n');
+                out.push_str(why);
+                return RunOutput { output: out, exit_code: None, error: None };
             }
-            _ = &mut detach_rx => {
+            None => {
                 // Background: hand back what we have, keep running into a log.
                 let dir = sandbox.join(".strobes-jobs");
                 let _ = std::fs::create_dir_all(&dir);
@@ -455,8 +533,15 @@ pub async fn run_streaming(mut cmd: Command, ctx: Option<RunCtx>, sandbox: &Path
                     }
                 });
                 let mut out = buf.trim_end().to_string();
+                if let (Some((exit, _)), true) = (ended, is_plain) {
+                    return RunOutput { output: out, exit_code: exit, error: None };
+                }
                 if !out.is_empty() {
                     out.push_str("\n\n");
+                }
+                if let Some((exit, _)) = ended {
+                    out.push_str(&format!("[What it started goes on in the background as job #{id}. Its output is being written to {}.]", log.display()));
+                    return RunOutput { output: out, exit_code: exit, error: None };
                 }
                 out.push_str(&format!(
                     "[The user moved this command to the background — it is still running as job #{id}. \
@@ -496,7 +581,44 @@ mod tests {
                     lines.lock().unwrap().push(line);
                 }
             }),
+            plain: false,
+            timeout: None,
         }
+    }
+
+    /// One that isn't UTF-8 neither ends the reading nor the command.
+    #[tokio::test]
+    async fn any_bytes_are_output() {
+        let r = run_streaming(sh("echo first; printf 'caf\\351\\n'; echo last"), Some(ctx(Default::default())), &std::env::temp_dir()).await;
+        assert_eq!((r.exit_code, r.output.as_str()), (Some(0), "first\ncaf\u{fffd}\nlast"));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn what_it_leaves_running_does_not_hold_it_up() {
+        let c = RunCtx { call_id: "amp".into(), label: "amp".into(), ..ctx(Default::default()) };
+        let dir = std::env::temp_dir();
+        let run = run_streaming(sh("echo up; sleep 30 & exit 4"), Some(c), &dir);
+        let r = tokio::time::timeout(Duration::from_secs(5), run).await.unwrap();
+        assert!(r.exit_code == Some(4) && r.output.starts_with("up\n\n[What it started"), "{}", r.output);
+        let job = list().into_iter().find(|j| j.command == "amp").unwrap();
+        // Still there to be stopped, with the app too.
+        assert!(job.running() && job.background && kill(job.id));
+        let c = RunCtx { call_id: "amp2".into(), plain: true, ..ctx(Default::default()) };
+        let r = run_streaming(sh("echo up; sleep 2 &"), Some(c), &std::env::temp_dir()).await;
+        assert_eq!((r.exit_code, r.output.as_str()), (Some(0), "up"));
+    }
+
+    #[tokio::test]
+    async fn it_ends_at_its_limit_and_when_nobody_waits_for_it() {
+        let c = RunCtx { timeout: Some(Duration::from_millis(300)), ..ctx(Default::default()) };
+        let r = tokio::time::timeout(Duration::from_secs(8), run_streaming(sh("echo a; sleep 30"), Some(c), &std::env::temp_dir())).await.unwrap();
+        assert!(r.exit_code.is_none() && r.output.contains("time limit"), "{}", r.output);
+        // Asked for before there was a job.
+        cancel_call("gone");
+        let c = RunCtx { call_id: "gone".into(), ..ctx(Default::default()) };
+        let r = tokio::time::timeout(Duration::from_secs(8), run_streaming(sh("sleep 30; echo RAN"), Some(c), &std::env::temp_dir())).await.unwrap();
+        assert!(r.exit_code.is_none() && !r.output.contains("RAN"));
     }
 
     #[tokio::test]
@@ -513,7 +635,7 @@ mod tests {
     async fn kill_stops_the_whole_group() {
         let dir = std::env::temp_dir();
         let h = tokio::spawn(async move {
-            let c = RunCtx { call_id: "k".into(), thread_id: "t".into(), turn: 0, label: "killtest".into(), sink: Arc::new(|_| {}) };
+            let c = RunCtx { call_id: "k".into(), thread_id: "t".into(), turn: 0, label: "killtest".into(), sink: Arc::new(|_| {}), plain: false, timeout: None };
             run_streaming(sh("echo started; sleep 30 & sleep 30; echo never"), Some(c), &dir).await
         });
         tokio::time::sleep(std::time::Duration::from_millis(1000)).await;
@@ -530,7 +652,7 @@ mod tests {
         let _ = std::fs::create_dir_all(&dir);
         let d2 = dir.clone();
         let h = tokio::spawn(async move {
-            let c = RunCtx { call_id: "bg".into(), thread_id: "t".into(), turn: 0, label: "bgtest".into(), sink: Arc::new(|_| {}) };
+            let c = RunCtx { call_id: "bg".into(), thread_id: "t".into(), turn: 0, label: "bgtest".into(), sink: Arc::new(|_| {}), plain: false, timeout: None };
             run_streaming(sh("echo first; sleep 3; echo second"), Some(c), &d2).await
         });
         tokio::time::sleep(std::time::Duration::from_millis(1000)).await;
@@ -554,7 +676,7 @@ mod tests {
     async fn a_stop_before_the_job_was_there_counts() {
         let turn = may_run("just-late").unwrap();
         kill_thread("just-late");
-        let c = RunCtx { call_id: "l".into(), thread_id: "just-late".into(), turn, label: "late".into(), sink: Arc::new(|_| {}) };
+        let c = RunCtx { call_id: "l".into(), thread_id: "just-late".into(), turn, label: "late".into(), sink: Arc::new(|_| {}), plain: false, timeout: None };
         let out = tokio::time::timeout(std::time::Duration::from_secs(5), run_streaming(sh("sleep 30; echo RAN"), Some(c), &std::env::temp_dir())).await.unwrap();
         assert!(out.output.contains("stopped by the user") && !out.output.contains("RAN"), "{}", out.output);
     }

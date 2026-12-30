@@ -121,3 +121,11 @@ export const bytes = (n: number) => (n < 1024 ? `${n} B` : n < 1024 ** 2 ? `${Ma
 export const Field: React.FC<{ label: string; note?: string; children: React.ReactNode }> = ({ label, note, children }) => (
     <label className="field"><span>{label}</span>{children}{note && <small className="faint">{note}</small>}</label>
 );
+
+/** Several, separated by commas: as they are typed, until something else changes them. */
+export const Several: React.FC<{ value: string[]; disabled?: boolean; onChange: (value: string[]) => void }> = ({ value, disabled, onChange }) => {
+    const split = (t: string) => t.split(',').map((v) => v.trim()).filter(Boolean);
+    const [text, setText] = useState(value.join(', '));
+    const shown = split(text).join() === value.join() ? text : value.join(', ');
+    return <input disabled={disabled} value={shown} onChange={(e) => { setText(e.target.value); onChange(split(e.target.value)); }} />;
+};

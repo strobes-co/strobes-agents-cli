@@ -18,6 +18,22 @@ pub async fn look(api: &ApiClient, is_leaving: bool) -> Result<Value> {
     api.cli_json("POST", "/cli/local-work/", Some(json!({"device": device(), "leaving": is_leaving}))).await
 }
 
+/// The same of one workspace, for a view that serves only that.
+pub async fn look_in(api: &ApiClient, workspace_id: &str, is_leaving: bool) -> Result<Value> {
+    api.cli_json("POST", "/cli/local-work/", Some(json!({"device": device(), "leaving": is_leaving, "workspace_id": workspace_id}))).await
+}
+
+/// Leaves, but for these workspaces, whose workflows a terminal here goes on with.
+pub async fn leave_all_but(api: &ApiClient, workspaces: &[String]) -> Result<Value> {
+    api.cli_json("POST", "/cli/local-work/", Some(json!({"device": device(), "leaving": true, "except": workspaces}))).await
+}
+
+/// What a program marks itself with (`pulse::RunsHere`) while it serves the
+/// workflows of an organization, or of a workspace.
+pub fn mark_of(id: &str) -> String {
+    format!("workflows-{id}")
+}
+
 pub fn is_old_server(e: &anyhow::Error) -> bool {
     crate::api::is_missing(e)
 }

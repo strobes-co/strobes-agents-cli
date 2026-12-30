@@ -11,7 +11,11 @@ export const MODELS_CHANGED = 'models-changed';
 const LEAST_CONTEXT = 65_536;
 
 /** A key sent like this can be read on the way. */
-const isOpen = (url: string) => /^http:\/\//i.test(url.trim()) && !/^http:\/\/(localhost|127\.|\[::1\])/i.test(url.trim());
+const isOpen = (url: string) => {
+    // Without one, http is what it gets.
+    const whole = url.includes('://') ? url.trim() : `http://${url.trim()}`;
+    return /^http:\/\/./i.test(whole) && !/^http:\/\/(localhost|127\.\d+\.\d+\.\d+|\[::1\])([:/]|$)/i.test(whole);
+};
 
 export const AddModelServer: React.FC<{ open: boolean; onClose: () => void; onAdded: (name: string | null) => void }> = ({ open, onClose, onAdded }) => {
     const [url, setUrl] = useState('');

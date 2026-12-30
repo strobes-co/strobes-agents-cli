@@ -4,7 +4,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { api, errorText, type Model, type WorkspaceSettings as Values } from '../../api';
 import { Button, Dialog, Select, Switch } from '../kit';
 import { useToasts } from '../toasts';
-import { Field, useLoad, Waiting } from './common';
+import { Field, Several, useLoad, Waiting } from './common';
 
 export const EFFORTS = [['low', 'Low'], ['medium', 'Medium'], ['high', 'High'], ['xhigh', 'X-high'], ['max', 'Max']] as const;
 
@@ -63,7 +63,7 @@ const Form: React.FC<{ workspaceId: string; start: Values; onClose: () => void; 
             <Field label="Description"><textarea rows={2} disabled={isLocked} value={now.description} onChange={(e) => change({ description: e.target.value })} /></Field>
             <Field label="Scope" note="What agents may test, and what they must leave alone."><textarea rows={4} disabled={isLocked} value={now.scope} placeholder={'In scope: app.example.com\nOut of scope: payments.example.com'} onChange={(e) => change({ scope: e.target.value })} /></Field>
             <Field label="Instructions" note="Agents read these in every task here."><textarea rows={4} disabled={isLocked} value={now.custom_instructions} onChange={(e) => change({ custom_instructions: e.target.value })} /></Field>
-            <Field label="Tags" note="Separated by commas."><input disabled={isLocked} value={now.tags.join(', ')} onChange={(e) => change({ tags: e.target.value.split(',').map((t) => t.trimStart()) })} onBlur={() => change({ tags: now.tags.map((t) => t.trim()).filter(Boolean) })} /></Field>
+            <Field label="Tags" note="Separated by commas."><Several disabled={isLocked} value={now.tags} onChange={(tags) => change({ tags })} /></Field>
             <div className="pair">
                 <Field label="Model"><ModelSelect value={now.default_model_id} none="Organization’s default" models={models} disabled={isLocked} onChange={(id) => change({ default_model_id: id })} /></Field>
                 <Field label="Effort"><EffortSelect value={now.default_reasoning_effort} disabled={isLocked} onChange={(e) => change({ default_reasoning_effort: e })} /></Field>

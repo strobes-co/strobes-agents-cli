@@ -208,6 +208,11 @@ impl Chats {
         lock(&self.attached).contains_key(thread_id)
     }
 
+    /// Of a task that was connected here at some time.
+    pub fn workspace_of(&self, thread_id: &str) -> Option<String> {
+        lock(&self.owners).get(thread_id)?.workspace_id.clone()
+    }
+
     /// Do something with the task's connection, when it has one.
     pub fn with<T>(&self, thread_id: &str, f: impl FnOnce(&PulseHandle) -> T) -> Option<T> {
         lock(&self.attached).get(thread_id).map(|a| f(&a.handle))

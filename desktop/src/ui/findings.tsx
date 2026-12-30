@@ -7,7 +7,7 @@ import { api, type Finding, type Proof as ProofText } from '../api';
 import { refsIn } from '../model/evidence';
 import { EvidenceList } from './evidence';
 import { FixFindingIn } from './handoff';
-import { Severity, usePages } from './kit';
+import { Button, Severity, usePages } from './kit';
 import Md from './markdown';
 import { move, page } from './motion';
 import { Loading } from './turns';
@@ -18,6 +18,8 @@ interface FindingsProps {
     workspaceId: string;
     findings: Finding[];
     loaded: boolean;
+    /** Set when they can't be read; asks again. */
+    onRetry?: () => void;
     selected: number | null;
     onSelect: (id: number) => void;
     /** Set when its asset is one of the workspace's. */
@@ -29,6 +31,8 @@ const withoutPictures = (text: string): string => text.replace(/\{\{(?:img|file)
 
 /** What was read, by finding: shown at once on return, and read again then. */
 const proofs = new Map<number, ProofText>();
+/** Another organization numbers its findings the same way. */
+export const forgetProofs = () => proofs.clear();
 
 /** How to see it happen, then what the finding rests on: its evidence as written,
  *  and each record it cites. */
@@ -65,13 +69,16 @@ const Proof: React.FC<{ finding: Finding }> = ({ finding }) => {
     );
 };
 
-const Findings: React.FC<FindingsProps> = ({ workspaceId, findings, loaded, selected, onSelect, onAsset }) => {
+const Findings: React.FC<FindingsProps> = ({ workspaceId, findings, loaded, onRetry, selected, onSelect, onAsset }) => {
     const [query, setQuery] = useState('');
     const needle = useDeferredValue(query.trim().toLowerCase());
     const hits = findings.filter((f) => !needle || `${f.title} ${f.asset ?? ''} ${f.severity_label}`.toLowerCase().includes(needle));
     const open = findings.find((f) => f.id === selected) ?? hits[0];
     const { rows, pager } = usePages(hits, (f) => f.id, selected, needle);
     const toAsset = open?.asset ? onAsset(open.asset) : undefined;
+    if (!loaded && onRetry) {
+        return <div className="empty"><Security size={32} /><p>The findings couldn’t be loaded.</p><Button look="line" onClick={onRetry}>Try again</Button></div>;
+    }
     if (loaded && findings.length === 0) {
         return <div className="empty"><Security size={32} /><p>No findings so far.</p></div>;
     }

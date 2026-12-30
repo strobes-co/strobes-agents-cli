@@ -1070,29 +1070,19 @@ enum CicdCmd {
     },
 }
 
-/// Restore the default SIGPIPE disposition on Unix.
-///
-/// Rust sets SIGPIPE to SIG_IGN before `main`, so a write to a closed pipe returns
-/// EPIPE and the stdout machinery panics instead of the process dying quietly the
-/// way every other CLI does. That makes `strobes status | head -1` print a Rust
-/// panic and backtrace note — measured 8/8 runs, and 5/5 on v0.8.2, so it predates
-/// the pack work. It bites `status` in particular because its connectivity and
-/// update checks print asynchronously, after `head` has already gone away.
-///
-/// Restoring SIG_DFL is what tools meant to be piped do; the process is then
-/// terminated by the signal, which is the behaviour `head`/`grep -q` callers
-/// expect.
-#[cfg(unix)]
-fn restore_default_sigpipe() {
-    // SAFETY: setting a signal disposition to the default is async-signal-safe and
-    // is done once, before any threads are spawned.
-    unsafe {
-        libc::signal(libc::SIGPIPE, libc::SIG_DFL);
-    }
+/// `strobes … | head` closes the pipe early, on which `println!` panics. That ends
+/// the program quietly. Not by the signal for it: that also comes from the pipes to
+/// programs started here, and one of those ending must not end this.
+fn end_with_its_reader() {
+    let before = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let said = info.payload().downcast_ref::<String>().map(String::as_str).unwrap_or("");
+        if said.starts_with("failed printing to std") {
+            std::process::exit(141);
+        }
+        before(info);
+    }));
 }
-
-#[cfg(not(unix))]
-fn restore_default_sigpipe() {}
 
 #[tokio::main]
 async fn main() -> Result<()> {
@@ -1100,7 +1090,10 @@ async fn main() -> Result<()> {
     // Results still on their way to the workspace.
     wsync::finish(std::time::Duration::from_secs(60)).await;
     mcp::stop_all();
-    result
+    match result {
+        Err(e) if e.downcast_ref::<std::io::Error>().is_some_and(|e| e.kind() == std::io::ErrorKind::BrokenPipe) => std::process::exit(141),
+        result => result,
+    }
 }
 
 /// Where an option's value is in the arguments: which one, and from which byte of it
@@ -1155,7 +1148,7 @@ async fn with_model(mut args: Vec<String>, cfg: &Config) -> Result<Vec<String>> 
 }
 
 async fn run() -> Result<()> {
-    restore_default_sigpipe();
+    end_with_its_reader();
     let mut cfg = Config::load();
     let cli = Cli::parse_from(subcommand_first(with_model(std::env::args().collect(), &cfg).await?));
     // Select the tenant for this run without mutating the stored default.
@@ -9655,6 +9648,8 @@ pub async fn run_chat(
                     call_id: id.clone(),
                     label: cmd.lines().next().unwrap_or("").to_string(),
                     sink: pulse::job_sink(app_tx.clone()),
+                    plain: false,
+                    timeout: None,
                 };
                 tokio::spawn(async move {
                     // Same workspace mirror sync as the agent's own commands.
@@ -10352,6 +10347,13 @@ async fn set_up_workspace(profile: &config::Profile, client: &api::ApiClient, ws
         handle.send_user_message(m);
     }
     let stuck = |why: &str| anyhow!("{why} The workflow waits for it. Go on with it: strobes chat --thread {thread} -w {ws}");
+    // Asked before this looked: it isn't said again.
+    if message.is_none() {
+        let events = client.get_all_thread_events(thread).await.unwrap_or_default();
+        if let Some(pulse::AppEvent::Interrupt { title, .. }) = pulse::open_question(&events) {
+            return Err(stuck(&format!("The setup asks: {title}.")));
+        }
+    }
     let mut poll = tokio::time::interval(std::time::Duration::from_secs(3));
     let mut is_over = false;
     loop {

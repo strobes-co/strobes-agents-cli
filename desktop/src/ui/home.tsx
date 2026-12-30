@@ -65,11 +65,11 @@ interface HomeProps {
 
 const Home: React.FC<HomeProps> = ({ workspaceId, data, text, onText, onOpen, onFindings, onLaunch, onWorkflow }) => {
     const { fail } = useToasts();
-    const { findings, groups, requests, loaded, failed, findingsLoaded, workflow, refresh } = data;
+    const { findings, groups, requests, loaded, failed, findingsLoaded, findingsFailed, workflow, refresh } = data;
     const entries = useMemo(() => buildFeed(findings, groups.finished), [findings, groups.finished]);
     const isNew = data.threads.length === 0 && findings.length === 0 && !workflow;
     const counts = SEVERITIES.map((s) => ({ label: s, count: findings.filter((f) => f.severity_label === s).length }));
-    const isReady = loaded && (findingsLoaded || failed);
+    const isReady = loaded && (findingsLoaded || findingsFailed || failed);
     const [isStarting, setIsStarting] = useState(false);
 
     // Opens where things stand; what happened before is above, as in a chat.
@@ -137,6 +137,7 @@ const Home: React.FC<HomeProps> = ({ workspaceId, data, text, onText, onOpen, on
                             <News title={isNew ? 'Ready when you are' : 'Where things stand'} isWorking={groups.active.some((t) => t.state === 'running')}>
                                 <p>{isNew ? 'Nothing has run here yet. Start a workflow, or describe any task below.' : tasksSentence(groups)}{!isNew && findingsLoaded && findings.length === 0 && ' No findings so far.'}</p>
                                 {isNew && <FirstWorkflows onPick={onLaunch} />}
+                                {findingsFailed && !findingsLoaded && <p className="noted noted--error">The findings couldn’t be loaded. <button type="button" onClick={refresh}>Try again</button></p>}
                                 {workflow && !isOver(workflow.status) && <WorkflowProgress workflow={workflow} onOpen={onWorkflow} />}
                                 {findings.length > 0 && (
                                     <button type="button" className="tally" onClick={() => onFindings()}>

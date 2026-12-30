@@ -192,6 +192,8 @@ pub(crate) async fn dial_ws(
 ) -> Result<tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>>
 {
     use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+    // A request to a model with many screenshots is larger than the usual 16 MiB.
+    let sizes = tokio_tungstenite::tungstenite::protocol::WebSocketConfig { max_frame_size: Some(64 << 20), max_message_size: Some(64 << 20), ..Default::default() };
     let parsed = url::Url::parse(url)?;
     let is_tls = parsed.scheme() == "wss";
     if !is_tls {
@@ -203,14 +205,14 @@ pub(crate) async fn dial_ws(
             let req = url.into_client_request()?; // preserves Host + api_key query
             let (ws, _resp) = tokio::time::timeout(
                 DIAL_TIMEOUT,
-                tokio_tungstenite::client_async(req, tokio_tungstenite::MaybeTlsStream::Plain(tcp)),
+                tokio_tungstenite::client_async_with_config(req, tokio_tungstenite::MaybeTlsStream::Plain(tcp), Some(sizes)),
             )
             .await
             .context("WebSocket handshake timed out")??;
             return Ok(ws);
         }
     }
-    let (ws, _resp) = tokio::time::timeout(DIAL_TIMEOUT, tokio_tungstenite::connect_async(url))
+    let (ws, _resp) = tokio::time::timeout(DIAL_TIMEOUT, tokio_tungstenite::connect_async_with_config(url, Some(sizes), false))
         .await
         .context("WebSocket handshake timed out")??;
     Ok(ws)
@@ -273,6 +275,7 @@ pub async fn connect_with(
         tokio::spawn(async move {
             let mut out_rx = out_rx;
             let mut next = Some(ws);
+            let mut unsure = Vec::new();
             async {
             loop {
                 if stop.load(Ordering::Relaxed) {
@@ -282,7 +285,7 @@ pub async fn connect_with(
                     Some(s) => s,
                     None => break,
                 };
-                run_session(sock, &mut out_rx, &out_tx, &app_tx, &stop, &stop_notify, profile.workspace_id.as_deref(), &thread_id_owned, &opts).await;
+                run_session(sock, &mut out_rx, &out_tx, &app_tx, &stop, &stop_notify, profile.workspace_id.as_deref(), &thread_id_owned, &opts, &mut unsure).await;
                 if stop.load(Ordering::Relaxed) {
                     break;
                 }
@@ -319,6 +322,7 @@ pub async fn connect_with(
             // What it still had to say about commands goes by the chat's other
             // connection, as after signing in with a new key.
             out_rx.close();
+            unsure.into_iter().for_each(|(_, frame)| reroute(&thread_id_owned, frame));
             while let Ok(frame) = out_rx.try_recv() {
                 if frame.contains("\"tool.local_") {
                     reroute(&thread_id_owned, frame);
@@ -338,6 +342,10 @@ pub async fn connect_with(
     })
 }
 
+/// Seconds without a word, also not to a ping, after which a connection is given
+/// up. Shorter in tests.
+pub static PATIENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(50);
+
 /// Run one connected WebSocket session: drain outgoing frames, read incoming
 /// frames, ping periodically. Returns when the socket closes/errors or `stop`
 /// is signalled. Leaves `out_rx` intact for the next reconnect.
@@ -351,24 +359,39 @@ async fn run_session(
     workspace_id: Option<&str>,
     thread_id: &str,
     opts: &ConnectOptions,
+    unsure: &mut Vec<(u64, String)>,
 ) {
     let (mut write, mut read) = ws.split();
     let _ = app_tx.send(AppEvent::Connected);
-    let mut ping = tokio::time::interval(Duration::from_secs(30));
+    let patience = Duration::from_secs(PATIENCE.load(Ordering::Relaxed));
+    let mut ping = tokio::time::interval(patience * 2 / 5);
     ping.tick().await; // consume the immediate first tick
+    let mut heard = tokio::time::Instant::now();
+    // Results the last connection may have lost go again. The server answers a ping
+    // after it dealt with what came before it.
+    let (mut pings, mut pongs) = (0u64, 0u64);
+    for (at, frame) in unsure.iter_mut() {
+        *at = 0;
+        if write.send(Message::Text(frame.clone())).await.is_err() {
+            return;
+        }
+    }
 
     loop {
         tokio::select! {
             _ = stop_notify.notified() => return,
             frame = out_rx.recv() => match frame {
                 Some(f) => {
+                    if f.contains("\"tool.local_") {
+                        unsure.push((pings, f.clone()));
+                    }
                     if write.send(Message::Text(f)).await.is_err() {
                         return;
                     }
                 }
                 None => return,
             },
-            msg = read.next() => match msg {
+            msg = read.next() => { heard = tokio::time::Instant::now(); match msg {
                 Some(Ok(Message::Text(txt))) => {
                     // STROBES_DEBUG_WS=<file> appends every raw frame (debugging aid).
                     if let Ok(path) = std::env::var("STROBES_DEBUG_WS") {
@@ -378,6 +401,10 @@ async fn run_session(
                         }
                     }
                     if let Ok(v) = serde_json::from_str::<Value>(&txt) {
+                        if v["type"] == "pong" {
+                            pongs += 1;
+                            unsure.retain(|(at, _)| *at >= pongs);
+                        }
                         if let Some(raw) = &opts.raw {
                             let _ = raw.send(v.clone());
                         }
@@ -389,9 +416,11 @@ async fn run_session(
                 }
                 Some(Ok(_)) => {}
                 Some(Err(_)) | None => return,
-            },
+            } },
             _ = ping.tick() => {
-                if write.send(Message::Text(json!({ "type": "ping" }).to_string())).await.is_err() {
+                pings += 1;
+                // After sleep or on another network it looks open and carries nothing.
+                if heard.elapsed() > patience || write.send(Message::Text(json!({ "type": "ping" }).to_string())).await.is_err() {
                     return;
                 }
             }
@@ -510,10 +539,10 @@ fn reroute(thread_id: &str, frame: String) {
 }
 
 /// Tells the other programs on this computer that a chat's commands run in this one.
-struct RunsHere(std::path::PathBuf);
+pub struct RunsHere(std::path::PathBuf);
 
 impl RunsHere {
-    fn mark(thread_id: &str) -> Self {
+    pub fn mark(thread_id: &str) -> Self {
         Self::mark_in(&running_dir(), thread_id)
     }
 
@@ -540,19 +569,33 @@ pub fn runs_beside(thread_id: &str) -> bool {
 }
 
 fn runs_beside_in(dir: &std::path::Path, thread_id: &str) -> bool {
-    let Ok(entries) = std::fs::read_dir(dir) else { return false };
-    entries.flatten().any(|e| {
+    beside_in(dir, thread_id).iter().any(|rest| rest.is_empty())
+}
+
+/// What other programs on this computer mark that begins so, without that beginning.
+pub fn served_beside(prefix: &str) -> Vec<String> {
+    beside_in(&running_dir(), prefix)
+}
+
+fn beside_in(dir: &std::path::Path, prefix: &str) -> Vec<String> {
+    let Ok(entries) = std::fs::read_dir(dir) else { return Vec::new() };
+    let mut found = Vec::new();
+    for e in entries.flatten() {
         let name = e.file_name().to_string_lossy().to_string();
-        let Some(pid) = name.strip_prefix(thread_id).and_then(|r| r.strip_prefix('.')).and_then(|p| p.parse::<u32>().ok()) else { return false };
+        let Some((rest, pid)) = name.strip_prefix(prefix).and_then(|r| r.rsplit_once('.')) else { continue };
+        let Ok(pid) = pid.parse::<u32>() else { continue };
         if pid == std::process::id() {
-            return false;
+            continue;
         }
         let mut system = sysinfo::System::new();
         let pid = sysinfo::Pid::from_u32(pid);
         system.refresh_processes(sysinfo::ProcessesToUpdate::Some(&[pid]), true);
         // One that crashed left its mark behind.
-        system.process(pid).is_some() || std::fs::remove_file(e.path()).is_err()
-    })
+        if system.process(pid).is_some() || std::fs::remove_file(e.path()).is_err() {
+            found.push(rest.to_string());
+        }
+    }
+    found
 }
 
 /// Is this process the first on the machine to take up a request? A chat can be
@@ -932,6 +975,12 @@ fn handle_frame(v: Value, app_tx: &mpsc::UnboundedSender<AppEvent>, out_tx: &mps
     let status = sval(&b, "status");
     let agent = sval(&v, "agentName");
 
+    // Nobody waits for it any more: its run was stopped, or its time was up.
+    if etype == "tool" && status.as_deref() == Some("local_cancel") {
+        crate::jobs::cancel_call(&sval(&b, "requestId").unwrap_or_default());
+        return;
+    }
+
     // CLI_LOCAL tool execution.
     if etype == "tool" && status.as_deref() == Some("local_execute") {
         let tool_name = sval(&b, "toolName").unwrap_or_default();
@@ -941,6 +990,9 @@ fn handle_frame(v: Value, app_tx: &mpsc::UnboundedSender<AppEvent>, out_tx: &mps
         if observe || !claim("run", &request_id) {
             return;
         }
+        let is_plain = b["plain"].as_bool().unwrap_or(false);
+        // The server gives up first, so its own word on that stands.
+        let timeout = b["timeout"].as_f64().filter(|t| *t > 0.0 && *t < 1e7).map(|t| Duration::from_secs_f64(t + 5.0));
         // Inject routing metadata into every local tool call.
         // _thread_id keys the per-task sandbox directory in local.rs so each
         // workflow task (which has its own thread) gets a fully isolated
@@ -1013,6 +1065,8 @@ fn handle_frame(v: Value, app_tx: &mpsc::UnboundedSender<AppEvent>, out_tx: &mps
                         tell(e);
                     })
                 },
+                plain: is_plain,
+                timeout,
             });
             // The user's hooks see the agent's calls (not the server's own
             // setup cells); a PreToolUse hook can block one.
@@ -1028,7 +1082,7 @@ fn handle_frame(v: Value, app_tx: &mpsc::UnboundedSender<AppEvent>, out_tx: &mps
             if let (true, Some(ws)) = (mirrors, ws.as_deref()) {
                 notes.extend(crate::wsync::after(ws, &sandbox, &thread_id).await);
             }
-            if !hidden && res.error.is_none() {
+            if !hidden && !is_plain && res.error.is_none() {
                 for note in notes {
                     res.output.push_str(&format!("\n\n{note}"));
                 }

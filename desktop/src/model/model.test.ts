@@ -48,7 +48,7 @@ describe('starting a workflow', () => {
     it('says what a workflow waits for', () => {
         const at = (w: object) => workflowNow({ status: 'pending', ...w });
         expect([at({}), at({ setupThreadId: 's', setupStatus: 'running' }), at({ setupThreadId: 's', setupStatus: 'failed' }), at({ status: 'paused', isAway: true }), at({ status: 'paused' }), at({ status: 'running' })]).toEqual([
-            'Waiting to start', 'Setting up the workspace first', 'Waiting for the workspace to be set up', 'Paused while this computer was away', 'Paused', null,
+            'Waiting to start', 'Setting up the workspace first', 'Waiting for the workspace to be set up', 'Paused while its computer was away', 'Paused', null,
         ]);
     });
     it('names the workspace after it', () => {

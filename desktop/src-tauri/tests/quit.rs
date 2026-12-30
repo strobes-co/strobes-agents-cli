@@ -13,7 +13,7 @@ async fn quitting_ends_a_stubborn_command() {
     cmd.args(["-c", &format!("trap '' TERM; echo up; while true; do sleep 0.{mark}; done")]);
     let up = Arc::new(tokio::sync::Notify::new());
     let said = up.clone();
-    let ctx = RunCtx { call_id: "q".into(), thread_id: "quit".into(), turn: 0, label: "stubborn".into(), sink: Arc::new(move |_| said.notify_one()) };
+    let ctx = RunCtx { call_id: "q".into(), thread_id: "quit".into(), turn: 0, label: "stubborn".into(), sink: Arc::new(move |_| said.notify_one()), plain: false, timeout: None };
     tokio::spawn(async move { jobs::run_streaming(cmd, Some(ctx), &std::env::temp_dir()).await });
     tokio::time::timeout(Duration::from_secs(5), up.notified()).await.unwrap();
     tokio::task::spawn_blocking(jobs::kill_all_and_wait).await.unwrap();
@@ -35,7 +35,7 @@ async fn quitting_ends_a_stubborn_command() {
     // Back to the workflow it was opened from: that one's commands go on.
     let mut other = tokio::process::Command::new("sh");
     other.args(["-c", "sleep 1; echo WENT ON"]);
-    let ctx = RunCtx { call_id: "o".into(), thread_id: "other".into(), turn: jobs::may_run("other").unwrap(), label: "other".into(), sink: Arc::new(|_| {}) };
+    let ctx = RunCtx { call_id: "o".into(), thread_id: "other".into(), turn: jobs::may_run("other").unwrap(), label: "other".into(), sink: Arc::new(|_| {}), plain: false, timeout: None };
     let other = tokio::spawn(async move { jobs::run_streaming(other, Some(ctx), &std::env::temp_dir()).await });
     tokio::time::sleep(Duration::from_millis(200)).await;
     jobs::keep_others(true);

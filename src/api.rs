@@ -1014,13 +1014,6 @@ impl ApiClient {
         self.workflow_action(workspace_id, "pause", serde_json::json!({})).await
     }
 
-    /// Pause because this CLI is leaving (TUI closed / lost). Tagged so the
-    /// server knows it may auto-resume when a CLI reattaches — unlike a manual
-    /// `pause`, which stays paused until the user resumes.
-    pub async fn pause_workflow_on_exit(&self, workspace_id: &str) -> Result<()> {
-        self.workflow_action(workspace_id, "pause", serde_json::json!({ "reason": "cli_exit" })).await
-    }
-
     pub async fn resume_workflow(&self, workspace_id: &str) -> Result<()> {
         self.workflow_action(workspace_id, "resume", serde_json::json!({})).await
     }
@@ -1048,13 +1041,6 @@ impl ApiClient {
 
     pub async fn advance_workflow_phase(&self, workspace_id: &str) -> Result<()> {
         self.workflow_action(workspace_id, "advance", serde_json::json!({})).await
-    }
-
-    /// Presence heartbeat for a CLI-local workflow. The CLI is the execution
-    /// surface (it services `tool.local_execute`), so the server pauses the
-    /// workflow if these stop arriving. Sent periodically while attached.
-    pub async fn heartbeat_workflow(&self, workspace_id: &str) -> Result<()> {
-        self.workflow_action(workspace_id, "heartbeat", serde_json::json!({})).await
     }
 
     pub async fn detach_workflow(&self, workspace_id: &str) -> Result<()> {

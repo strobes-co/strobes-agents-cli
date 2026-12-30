@@ -271,8 +271,38 @@ async fn a_workflow_runs_here_after_the_setup() {
     // Between tasks it still goes on.
     app.chats.detach_all();
     assert!(app.is_busy());
-    app.local_work(true).await.unwrap();
-    assert_eq!(server.bodies.lock().unwrap().last().unwrap().1["leaving"], true);
+    // Closing the app says so, and nothing says the opposite after it.
+    app.leave().await;
+    strobes_desktop::follow::look(&app, &mut seen).await;
+    let (_, last) = server.bodies.lock().unwrap().last().unwrap().clone();
+    assert_eq!((&last["leaving"], &last["except"]), (&json!(true), &json!([])));
+}
+
+/// A run can end without a word: its worker was. Its command must not go on beside
+/// the next try.
+#[tokio::test]
+async fn a_command_of_a_run_that_is_over_ends() {
+    let (task, ws) = (id(), id());
+    let marker = std::env::temp_dir().join(format!("must-not-exist-{}", id()));
+    let server = Server {
+        on_connect: Mutex::new(vec![local(&format!("echo up; sleep 3; touch {}", marker.display()))]),
+        local_work: Mutex::new(Some(json!({"workflows": 1, "threads": [{"thread_id": task, "run_id": id(), "workspace_id": ws, "title": "Task: Recon"}]}))),
+        ..Default::default()
+    };
+    let (server, base) = server.start().await;
+    let (app, _) = backend(&base);
+    let mut seen = Default::default();
+    strobes_desktop::follow::look(&app, &mut seen).await;
+    let goes = || strobes_core::jobs::list().iter().any(|j| j.thread_id == task && j.running());
+    until("its command runs", goes).await;
+    *server.local_work.lock().unwrap() = Some(json!({"workflows": 1, "threads": []}));
+    for _ in 0..3 {
+        assert!(goes());
+        strobes_desktop::follow::look(&app, &mut seen).await;
+    }
+    until("it was ended", || !goes()).await;
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert!(!marker.exists());
 }
 
 /// Never in the cloud instead, without a word.

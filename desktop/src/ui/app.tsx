@@ -7,9 +7,9 @@ import Boundary from './boundary';
 import { useAndroid } from './android';
 import { useBrowsers } from './browser';
 import { EvidenceProvider } from './evidence';
-import Findings from './findings';
+import Findings, { forgetProofs } from './findings';
 import Home from './home';
-import { FirstWorkflows, Launcher, type Launch } from './launcher';
+import { FirstWorkflows, forgetTemplates, Launcher, type Launch } from './launcher';
 import { isOrganizations, LIBRARY, type LibraryPage } from './library';
 import AttackPaths from './library/attack-paths';
 import Learnings from './library/learnings';
@@ -102,11 +102,12 @@ interface WorkspaceViewProps {
     onAssets: (assets: Asset[]) => void;
     onSettings: () => void;
     onLaunch: (launch: Launch) => void;
+    onTask: (workspaceId: string, threadId: string) => void;
     hasBrowserWindow: boolean;
 }
 
 /** Keyed by workspace, so nothing of one shows in the next. */
-const WorkspaceView: React.FC<WorkspaceViewProps> = ({ workspace, onRenamed, page, draft, view, onDraft, onPage, onView, onFindings, onAssets, onSettings, onLaunch, hasBrowserWindow }) => {
+const WorkspaceView: React.FC<WorkspaceViewProps> = ({ workspace, onRenamed, page, draft, view, onDraft, onPage, onView, onFindings, onAssets, onSettings, onLaunch, onTask, hasBrowserWindow }) => {
     const data = useWorkspace(workspace.id);
     const attached = useAttached();
     const jobs = useJobs();
@@ -186,7 +187,7 @@ const WorkspaceView: React.FC<WorkspaceViewProps> = ({ workspace, onRenamed, pag
                                     />
                                 )}
                                 {page.kind === 'findings' ? (
-                                    <Findings workspaceId={workspace.id} findings={data.findings} loaded={data.findingsLoaded} selected={page.id} onSelect={(id) => onPage({ kind: 'findings', id })} onAsset={toAsset} />
+                                    <Findings workspaceId={workspace.id} findings={data.findings} loaded={data.findingsLoaded} onRetry={data.findingsFailed ? data.refresh : undefined} selected={page.id} onSelect={(id) => onPage({ kind: 'findings', id })} onAsset={toAsset} />
                                 ) : page.kind === 'assets' ? (
                                     <Assets
                                         assets={data.assets}
@@ -219,6 +220,7 @@ const WorkspaceView: React.FC<WorkspaceViewProps> = ({ workspace, onRenamed, pag
                 attached={attached}
                 activeThreadId={page.kind === 'task' ? page.id : null}
                 onOpen={open}
+                onOpenIn={onTask}
                 onWorkflows={launchHere}
                 onFindings={() => onPage({ kind: 'findings', id: null })}
                 browsers={browsers}
@@ -254,6 +256,8 @@ const Main: React.FC<{ session: Session; onSession: (s: Session) => void; onAddP
     const [findings, setFindings] = useState<Finding[]>([]);
     const [assets, setAssets] = useState<Asset[]>([]);
     const [overlay, setOverlay] = useState<'search' | 'settings' | null>(null);
+    const overlayRef = useRef(overlay);
+    overlayRef.current = overlay;
     const { runs, recent } = useActivity();
     const { say } = useToasts();
     const [launch, setLaunch] = useState<Launch | null>(null);
@@ -322,6 +326,9 @@ const Main: React.FC<{ session: Session; onSession: (s: Session) => void; onAddP
             if (e.shiftKey && e.key.toLowerCase() !== 'n') return;
             // Signing in lies over all of this, as a dialog does.
             if (document.querySelector('.over')) return;
+            const top = [...document.querySelectorAll('[role="dialog"]')].at(-1);
+            // Nothing changes behind an open dialog; Search closes with its own keys.
+            if (top && !(e.key.toLowerCase() === 'k' && overlayRef.current === 'search')) return void (/^[kn,]$/i.test(e.key) && e.preventDefault());
             const act = { k: () => setOverlay((o) => (o === 'search' ? null : 'search')), n: e.shiftKey ? () => { setOverlay(null); setLaunch({ into: null }); } : newTask, ',': () => setOverlay('settings') }[e.key.toLowerCase()];
             if (!act) return;
             e.preventDefault();
@@ -413,6 +420,7 @@ const Main: React.FC<{ session: Session; onSession: (s: Session) => void; onAddP
                     onAssets={setAssets}
                     onSettings={() => setOverlay('settings')}
                     onLaunch={setLaunch}
+                    onTask={openTask}
                     hasBrowserWindow={!session.hideBrowser}
                 />
             ) : (
@@ -472,7 +480,12 @@ const Root: React.FC = () => {
         window.dispatchEvent(new Event(RENEWED));
     }, []);
     const account = session?.signedIn ? `${session.current} ${session.orgId}` : '';
-    useEffect(() => forgetTranscripts, [account]);
+    // Nothing that was read of one organization shows in the next.
+    useEffect(() => () => {
+        forgetTranscripts();
+        forgetTemplates();
+        forgetProofs();
+    }, [account]);
     if (!session) return null;
     const isOut = !session.signedIn;
     return (

@@ -949,7 +949,7 @@ pub fn run() {
                 let backend = app.state::<Arc<Backend>>().inner().clone();
                 if backend.has_workflow() {
                     // A timer can only be made inside the runtime.
-                    let _ = tauri::async_runtime::block_on(async { tokio::time::timeout(std::time::Duration::from_secs(6), backend.local_work(true)).await });
+                    let _ = tauri::async_runtime::block_on(async { tokio::time::timeout(std::time::Duration::from_secs(6), backend.leave()).await });
                 }
                 strobes_core::jobs::kill_all_and_wait();
                 // Results on their way to the workspace still arrive.

@@ -30,6 +30,9 @@ export interface WorkspaceData {
     loaded: boolean;
     failed: boolean;
     findingsLoaded: boolean;
+    /** The last look at them failed; what was read before stays. */
+    findingsFailed: boolean;
+    workflowState: 'loading' | 'ready' | 'failed';
     refresh: () => void;
 }
 
@@ -41,6 +44,8 @@ export function useWorkspace(workspaceId: string): WorkspaceData {
     const [assetsFailed, setAssetsFailed] = useState(false);
     const [credits, setCredits] = useState<Credits | null>(null);
     const [workflow, setWorkflow] = useState<Workflow | null>(null);
+    const [workflowState, setWorkflowState] = useState<'loading' | 'ready' | 'failed'>('loading');
+    const [findingsFailed, setFindingsFailed] = useState(false);
     const [status, setStatus] = useState<'loading' | 'ready' | 'failed'>('loading');
     // Only the newest poll may write: a slow old answer must not undo a refresh.
     const pollRef = useRef(0);
@@ -63,10 +68,10 @@ export function useWorkspace(workspaceId: string): WorkspaceData {
             () => setStatus((s) => (s === 'ready' ? s : 'failed')),
         );
         apply(api.approvals(workspaceId), setApprovals);
-        apply(api.findings(workspaceId), setFindings);
+        apply(api.findings(workspaceId), (f) => { setFindings(f); setFindingsFailed(false); }, () => setFindingsFailed(true));
         apply(api.assets(workspaceId), (a) => { setAssets(a); setAssetsFailed(false); }, () => setAssetsFailed(true));
         apply(api.credits(workspaceId), setCredits);
-        apply(api.workflow(workspaceId), setWorkflow);
+        apply(api.workflow(workspaceId), (w) => { setWorkflow(w); setWorkflowState('ready'); }, () => setWorkflowState((s) => (s === 'ready' ? s : 'failed')));
     }, [workspaceId]);
 
     useEffect(() => {
@@ -110,7 +115,7 @@ export function useWorkspace(workspaceId: string): WorkspaceData {
     }, [requests.length]);
 
     return {
-        threads, groups, requests, approvals, assets, assetsFailed, credits, workflow, refresh,
+        threads, groups, requests, approvals, assets, assetsFailed, credits, workflow, workflowState, findingsFailed, refresh,
         findings: findings ?? NONE,
         findingsLoaded: findings !== null,
         loaded: status !== 'loading',

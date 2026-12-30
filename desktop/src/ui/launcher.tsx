@@ -56,11 +56,13 @@ interface LaunchProps {
     workspaces: Workspace[];
     onStarted: (workspaceId: string, template: Template) => void;
     onClose: () => void;
+    /** While it starts, the window stays: what goes wrong is said in it. */
+    onBusy: (isBusy: boolean) => void;
 }
 
 const has = (f: Family, slug?: string) => f.variants.some((v) => v.template.slug === slug);
 
-const LaunchForm: React.FC<LaunchProps> = ({ launch, workspaces, onStarted, onClose }) => {
+const LaunchForm: React.FC<LaunchProps> = ({ launch, workspaces, onStarted, onClose, onBusy }) => {
     const { templates, error: unread, reload } = useTemplates();
     const [query, setQuery] = useState('');
     const [picked, setPicked] = useState('');
@@ -71,7 +73,6 @@ const LaunchForm: React.FC<LaunchProps> = ({ launch, workspaces, onStarted, onCl
     const [named, setNamed] = useState<string | null>(null);
     const [error, setError] = useState('');
     const [busy, setBusy] = useState(false);
-    const targetBox = useRef<HTMLInputElement>(null);
     // Made already when something after it failed: trying again uses it.
     const made = useRef<{ name: string; id: string } | null>(null);
     const families = useMemo(() => familiesOf(templates ?? []), [templates]);
@@ -92,7 +93,6 @@ const LaunchForm: React.FC<LaunchProps> = ({ launch, workspaces, onStarted, onCl
     const wantsTarget = asked.some(isTarget);
     const hint = hintOf(family?.id ?? '');
     const better = family && wantsTarget && !family.id.startsWith('custom:') ? families.find((f) => f.id === fits(target) && SURE.includes(f.id) && f.id !== family.id && !SAME.some((s) => s.includes(f.id) && s.includes(family.id))) : undefined;
-    const canStart = !!template && !busy && (!wantsTarget || !!target.trim()) && others.every((v) => values[v]?.trim());
     // Follows the target until it is given by hand.
     const suggested = workspaceName(wantsTarget ? target : '', family?.name ?? '');
     const newName = named?.trim() || suggested;
@@ -111,11 +111,16 @@ const LaunchForm: React.FC<LaunchProps> = ({ launch, workspaces, onStarted, onCl
     };
     const start = async (e: React.FormEvent) => {
         e.preventDefault();
-        if (!canStart || !template) {
-            if (wantsTarget && !target.trim()) targetBox.current?.focus();
+        if (busy || !template) return;
+        const missing = wantsTarget && !target.trim() ? hint.asks : others.find((v) => !values[v]?.trim());
+        if (missing) {
+            const box = (e.currentTarget as HTMLElement).querySelector<HTMLElement>(`[name="${CSS.escape(missing)}"]`);
+            box?.focus();
+            setError(`Fill in “${missing === hint.asks ? missing : spoken(missing)}” first.`);
             return;
         }
         setBusy(true);
+        onBusy(true);
         setError('');
         try {
             let id = where;
@@ -130,6 +135,8 @@ const LaunchForm: React.FC<LaunchProps> = ({ launch, workspaces, onStarted, onCl
         } catch (err) {
             setError(errorText(err));
             setBusy(false);
+        } finally {
+            onBusy(false);
         }
     };
     return (
@@ -155,11 +162,11 @@ const LaunchForm: React.FC<LaunchProps> = ({ launch, workspaces, onStarted, onCl
                         </header>
                         {wantsTarget && (
                             <Field label={hint.asks}>
-                                <input ref={targetBox} spellCheck={false} autoComplete="off" disabled={busy} placeholder={hint.example} value={target} onChange={(e) => { setTarget(e.target.value); setError(''); }} />
+                                <input name={hint.asks} spellCheck={false} autoComplete="off" disabled={busy} placeholder={hint.example} value={target} onChange={(e) => { setTarget(e.target.value); setError(''); }} />
                             </Field>
                         )}
                         {better && <p className="launch__better">This looks like one for {better.name}. <button type="button" onClick={() => { setQuery(''); pick(better); }}>Use that</button></p>}
-                        {others.map((v) => <Field key={v} label={spoken(v)}><textarea rows={3} disabled={busy} value={values[v] ?? ''} onChange={(e) => setValues((all) => ({ ...all, [v]: e.target.value }))} /></Field>)}
+                        {others.map((v) => <Field key={v} label={spoken(v)}><textarea name={v} rows={3} disabled={busy} value={values[v] ?? ''} onChange={(e) => { setValues((all) => ({ ...all, [v]: e.target.value })); setError(''); }} /></Field>)}
                         {family.variants.length > 1 && (
                             <div className="field">
                                 <span>{DEPTH_MEANS[shown.label] ? 'How thorough' : 'Which cloud'}</span>
@@ -193,11 +200,14 @@ const LaunchForm: React.FC<LaunchProps> = ({ launch, workspaces, onStarted, onCl
     );
 };
 
-export const Launcher: React.FC<Omit<LaunchProps, 'launch'> & { launch: Launch | null }> = ({ launch, ...rest }) => (
-    <Dialog open={!!launch} title="Start a workflow" className="dialog--launch" onClose={rest.onClose}>
-        {launch && <LaunchForm launch={launch} {...rest} />}
-    </Dialog>
-);
+export const Launcher: React.FC<Omit<LaunchProps, 'launch' | 'onBusy'> & { launch: Launch | null }> = ({ launch, ...rest }) => {
+    const isBusy = useRef(false);
+    return (
+        <Dialog open={!!launch} title="Start a workflow" className="dialog--launch" onClose={() => !isBusy.current && rest.onClose()}>
+            {launch && <LaunchForm launch={launch} {...rest} onBusy={(b) => { isBusy.current = b; }} />}
+        </Dialog>
+    );
+};
 
 /** Where nothing has run yet: some to begin with, and the way to all. */
 export const FirstWorkflows: React.FC<{ onPick: (slug?: string) => void }> = ({ onPick }) => {

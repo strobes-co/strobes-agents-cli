@@ -22,7 +22,7 @@ import { RequestActions } from './request-bar';
 import { useToasts } from './toasts';
 import { Loading } from './turns';
 import type { WorkspaceData } from './use-workspace';
-import { isSetupGoing, phasesDone, workflowNow } from '../model/launch';
+import { RUNS_ON, isSetupGoing, phasesDone, workflowNow } from '../model/launch';
 import { useWorkflowName } from './workflow-progress';
 
 export const VIEWS = [
@@ -45,6 +45,8 @@ export interface PanelProps {
     attached: string[];
     activeThreadId: string | null;
     onOpen: (threadId: string) => void;
+    /** One of another workspace. */
+    onOpenIn: (workspaceId: string, threadId: string) => void;
     onFindings: () => void;
     onWorkflows: () => void;
     browsers: BrowserInfo[] | null;
@@ -165,6 +167,9 @@ const Workflow: React.FC<PanelProps> = ({ workspaceId, data, onWorkflows, onOpen
     const [ask, setAsk] = useState<Ask | null>(null);
     const { workflow } = data;
     const name = useWorkflowName(workflow?.templateSlug);
+    if (!workflow && data.workflowState !== 'ready') {
+        return data.workflowState === 'loading' ? <Loading label="Loading the workflow" /> : <div className="empty"><p>Couldn’t load the workflow.</p><Button look="line" onClick={data.refresh}>Try again</Button></div>;
+    }
     if (!workflow) {
         return (
             <div className="empty">
@@ -192,7 +197,7 @@ const Workflow: React.FC<PanelProps> = ({ workspaceId, data, onWorkflows, onOpen
                 <p>{name}<span>{done} of {total} phases</span></p>
                 <div><motion.i initial={false} animate={{ scaleX: total ? done / total : 0 }} transition={slide} /></div>
             </div>
-            <p className="panel__fact">{[workflow.runsOn === 'cloud' ? 'Runs in Strobes’ cloud' : workflow.runsOn && 'Runs on this computer', workflowNow(workflow)].filter(Boolean).join('. ')}</p>
+            <p className="panel__fact">{[workflow.runsOn && RUNS_ON[workflow.runsOn], workflowNow(workflow)].filter(Boolean).join('. ')}</p>
             {workflow.setupThreadId && (
                 <button type="button" className="row" onClick={() => onOpen(workflow.setupThreadId!)}>
                     <StateMark state={workflow.setupStatus === 'interrupted' ? 'waiting' : isSetupGoing(workflow.setupStatus) ? 'running' : stateOf(workflow.setupStatus ?? '')} /><span className="row__title">Set up the workspace</span>
@@ -450,7 +455,7 @@ const Command: React.FC<{ job: Job }> = ({ job }) => {
     );
 };
 
-const Commands: React.FC<PanelProps> = ({ jobs, data, activeThreadId, onOpen }) => {
+const Commands: React.FC<PanelProps> = ({ workspaceId, jobs, data, activeThreadId, onOpen, onOpenIn }) => {
     /** Opened or closed by hand; else the open task's and the latest are open. */
     const [byHand, setByHand] = useState<Record<string, boolean>>({});
     const [isFailedOnly, setIsFailedOnly] = useState(false);
@@ -472,7 +477,9 @@ const Commands: React.FC<PanelProps> = ({ jobs, data, activeThreadId, onOpen }) 
             <div className="scroll">
                 {threads.map((id, i) => {
                     const own = shown.filter((j) => j.threadId === id);
-                    const title = taskTitle(data.threads.find((t) => t.id === id)?.title ?? 'Another task');
+                    const ws = own[0].workspaceId;
+                    const isHere = !ws || ws === workspaceId;
+                    const title = taskTitle(data.threads.find((t) => t.id === id)?.title ?? (isHere ? 'Another task' : 'A task in another workspace'));
                     const isShown = byHand[id] ?? (i === 0 || own.some((j) => j.running));
                     return (
                         <section key={id} aria-label={title}>
@@ -480,7 +487,7 @@ const Commands: React.FC<PanelProps> = ({ jobs, data, activeThreadId, onOpen }) 
                                 <button type="button" className="group" aria-expanded={isShown} title={title} onClick={() => setByHand((h) => ({ ...h, [id]: !isShown }))}>
                                     <ChevronRight size={16} className="chevron" /><span>{title}</span><Count value={own.length} />
                                 </button>
-                                {id !== activeThreadId && <Button onClick={() => onOpen(id)}>Open task</Button>}
+                                {id !== activeThreadId && (ws || data.threads.some((t) => t.id === id)) && <Button onClick={() => (isHere ? onOpen(id) : onOpenIn(ws, id))}>Open task</Button>}
                             </div>
                             <Fold open={isShown}>{own.map((job) => <Command key={job.id} job={job} />)}</Fold>
                         </section>

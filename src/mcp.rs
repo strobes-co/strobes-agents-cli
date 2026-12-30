@@ -21,7 +21,7 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncWriteExt, BufReader};
 use tokio::sync::oneshot;
 
 const PROTOCOL: &str = "2025-06-18";
@@ -524,8 +524,8 @@ async fn connect(cfg: &ServerConfig) -> Result<Arc<Conn>> {
             if let Some(err) = child.stderr.take() {
                 let said = said.clone();
                 tokio::spawn(async move {
-                    let mut lines = BufReader::new(err).lines();
-                    while let Ok(Some(line)) = lines.next_line().await {
+                    let mut from = BufReader::new(err);
+                    while let Some(line) = crate::jobs::next_line(&mut from).await {
                         if !line.trim().is_empty() {
                             // Some log as JSON: what they say is inside.
                             let v = serde_json::from_str::<Value>(&line).unwrap_or(Value::Null);
@@ -539,8 +539,8 @@ async fn connect(cfg: &ServerConfig) -> Result<Arc<Conn>> {
             let p = pending.clone();
             let (reply_tx, mut reply_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
             tokio::spawn(async move {
-                let mut lines = BufReader::new(stdout).lines();
-                while let Ok(Some(line)) = lines.next_line().await {
+                let mut from = BufReader::new(stdout);
+                while let Some(line) = crate::jobs::next_line(&mut from).await {
                     let Ok(v) = serde_json::from_str::<Value>(&line) else { continue };
                     let id = v.get("id").and_then(|i| i.as_i64());
                     if v.get("method").is_some() {
@@ -567,9 +567,11 @@ async fn connect(cfg: &ServerConfig) -> Result<Arc<Conn>> {
                 transport: Transport::Stdio { stdin, pending, _child: child },
                 next_id: Mutex::new(0),
             });
-            let c = conn.clone();
+            // Weak, as holding it would keep a server alive that was let go.
+            let c = Arc::downgrade(&conn);
             tokio::spawn(async move {
                 while let Some(line) = reply_rx.recv().await {
+                    let Some(c) = c.upgrade() else { break };
                     if let Transport::Stdio { stdin, .. } = &c.transport {
                         let mut w = stdin.lock().await;
                         let _ = w.write_all(format!("{line}\n").as_bytes()).await;

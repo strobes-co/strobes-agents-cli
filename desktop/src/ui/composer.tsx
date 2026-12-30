@@ -33,6 +33,19 @@ function saved(): RunOptions {
     }
 }
 
+function store(run: RunOptions): void {
+    localStorage.setItem(KEY, JSON.stringify(run));
+}
+
+/** Getting a model ready outlives the page it was picked on. Until it is, nothing
+ *  is sent from any page: it would go to another model. */
+let gettingReady = '';
+const PICKING = 'model-picking';
+function pickingIs(name: string): void {
+    gettingReady = name;
+    window.dispatchEvent(new Event(PICKING));
+}
+
 interface Attached {
     key: number;
     name: string;
@@ -67,7 +80,8 @@ const Composer: React.FC<ComposerProps> = ({ workspaceId, text, onText, placehol
     /** Those on this computer; null until known. */
     const [local, setLocal] = useState<LocalModel[] | null>(null);
     /** Being loaded to see how much it can read here. */
-    const [preparing, setPreparing] = useState('');
+    const [preparing, setPreparing] = useState(gettingReady);
+    const looks = useRef(0);
     const [isAdding, setIsAdding] = useState(false);
     const [defaultId, setDefaultId] = useState<number | null>(null);
     const [files, setFiles] = useState<Attached[]>([]);
@@ -88,15 +102,28 @@ const Composer: React.FC<ComposerProps> = ({ workspaceId, text, onText, placehol
     }, []);
     // They come and go with Ollama being started and stopped.
     useEffect(() => {
-        const look = () => void (document.hidden || api.localModels().then(setLocal, () => undefined));
+        const look = () => {
+            if (document.hidden) return;
+            looks.current += 1;
+            const mine = looks.current;
+            void api.localModels().then((all) => mine === looks.current && setLocal(all), () => undefined);
+        };
+        const onPicking = () => {
+            setPreparing(gettingReady);
+            setRun(saved());
+            looks.current += 1;
+            look();
+        };
         look();
         const timer = window.setInterval(look, LOCAL_MS);
         window.addEventListener('focus', look);
         window.addEventListener(MODELS_CHANGED, look);
+        window.addEventListener(PICKING, onPicking);
         return () => {
             window.clearInterval(timer);
             window.removeEventListener('focus', look);
             window.removeEventListener(MODELS_CHANGED, look);
+            window.removeEventListener(PICKING, onPicking);
         };
     }, []);
 
@@ -114,7 +141,7 @@ const Composer: React.FC<ComposerProps> = ({ workspaceId, text, onText, placehol
 
     const choose = (next: RunOptions) => {
         setRun(next);
-        localStorage.setItem(KEY, JSON.stringify(next));
+        store(next);
     };
     const add = (list: FileList | File[]) => {
         [...list].forEach(async (file) => {
@@ -169,20 +196,17 @@ const Composer: React.FC<ComposerProps> = ({ workspaceId, text, onText, placehol
         return m && void useLocal(m.name);
     };
     const useLocal = async (name: string) => {
-        if (preparing) return;
-        setPreparing(name);
+        if (gettingReady) return;
+        pickingIs(name);
         try {
             const id = await api.useLocalModel(name);
-            setLocal(await api.localModels());
-            setRun((now) => {
-                const next = { ...now, model: id };
-                localStorage.setItem(KEY, JSON.stringify(next));
-                return next;
-            });
+            // Not known to be local yet: kept, as the list may be older than it.
+            setLocal((all) => all?.map((m) => (m.name === name ? { ...m, id } : m)) ?? null);
+            store({ ...saved(), model: id });
         } catch (e) {
             fail(e);
         } finally {
-            setPreparing('');
+            pickingIs('');
         }
     };
     // The default is kept as such, so it follows when the organization changes it.
@@ -253,7 +277,7 @@ const Composer: React.FC<ComposerProps> = ({ workspaceId, text, onText, placehol
                     <Menu
                         label="Model and effort"
                         align="end"
-                        trigger={preparing ? <><Spinner size={14} />Getting {plainName(preparing)} ready</> : <>{current && <ModelIcon id={current.id} name={current.name} size={14} />}{current?.name ?? (model === null ? 'Default model' : 'Your model')}{run.effort && <em>{EFFORT_LABEL[run.effort]}</em>}<ChevronDown size={16} /></>}
+                        trigger={preparing ? <><Spinner size={14} />Getting {plainName(preparing)} ready</> : <>{current && <ModelIcon id={current.id} name={current.name} size={14} />}<span className="cut">{current?.name ?? (model === null ? 'Default model' : 'Your model')}</span>{run.effort && <em>{EFFORT_LABEL[run.effort]}</em>}<ChevronDown size={16} /></>}
                         groups={[
                             { label: 'On this computer', value: here?.id, options: [...own, { value: ADD_SERVER, label: 'Add a model server', icon: <Add size={16} /> }], onPick: pickLocal },
                             { label: 'Models', value: current?.id, options: builtIn, onPick: pickModel },

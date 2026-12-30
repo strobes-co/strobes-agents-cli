@@ -125,7 +125,7 @@ export interface Workflow {
     completedTasks: number;
     phases: { phaseKey: string; phaseName: string; order: number; status: string }[];
     /** Not said by an older server. */
-    runsOn?: 'computer' | 'cloud';
+    runsOn?: 'computer' | 'other' | 'cloud';
     /** Paused because its computer was away. */
     isAway?: boolean;
     /** The task that sets the workspace up, while this waits for it, and how that is. */
@@ -370,6 +370,7 @@ export interface HandoffApp {
 export interface Job {
     id: number;
     threadId: string;
+    workspaceId: string | null;
     command: string;
     running: boolean;
     stopped: boolean;
