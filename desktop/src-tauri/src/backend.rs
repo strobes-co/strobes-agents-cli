@@ -337,6 +337,12 @@ impl Backend {
 
     // ---- Session ----
 
+    /// Empty while nobody is signed in.
+    pub fn org_id(&self) -> String {
+        let a = self.active.read().unwrap_or_else(|e| e.into_inner());
+        if a.api.is_some() { a.profile.org_id.clone() } else { String::new() }
+    }
+
     pub fn session(&self) -> SessionInfo {
         let a = self.active.read().unwrap_or_else(|e| e.into_inner());
         SessionInfo {

@@ -573,6 +573,10 @@ export const api = {
     setupCheck: () => invoke<Need[]>('setup_check'),
     setupAsk: (id: Need['id']) => invoke<void>('setup_ask', { id }),
     setupOpen: (id: Need['id']) => invoke<void>('setup_open', { id }),
+    /** null on pages other than a task's. */
+    taskOnScreen: (threadId: string | null) => invoke<void>('task_on_screen', { threadId }),
+    /** The task of a notification that was clicked, once. */
+    taskToOpen: () => invoke<{ workspaceId: string; threadId: string } | null>('task_to_open'),
     setBadge: (count: number) => invoke<void>('set_badge', { count }),
 };
 
@@ -581,3 +585,5 @@ export const onChat = (handler: (event: ChatEvent) => void) => listen<ChatEvent>
 /** What went wrong, for a person: commands reject with a plain string. */
 export const errorText = (e: unknown): string =>
     typeof e === 'string' ? e : e instanceof Error ? e.message : 'Something went wrong.';
+
+export const onOpenTask = (handler: () => void) => listen('open-task', handler);

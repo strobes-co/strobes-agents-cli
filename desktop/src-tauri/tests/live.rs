@@ -9,7 +9,7 @@ use strobes_desktop::chats::{ChatEvent, Notice, Sink};
 struct Quiet;
 impl Sink for Quiet {
     fn event(&self, _: &str, _: ChatEvent) {}
-    fn notice(&self, _: &str, _: &str, _: Notice) {}
+    fn notice(&self, _: &str, _: &str, _: &str, _: Notice) {}
 }
 
 #[tokio::test]

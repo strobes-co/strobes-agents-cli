@@ -1,7 +1,7 @@
 import { Settings as Gear } from '@carbon/icons-react';
 import { AnimatePresence, motion, MotionConfig } from 'motion/react';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { api, EXPIRED, Failure, onChat, type Asset, type Finding, type Run, type Session, type Thread, type Workspace } from '../api';
+import { api, EXPIRED, Failure, onChat, onOpenTask, type Asset, type Finding, type Run, type Session, type Thread, type Workspace } from '../api';
 import Assets from './assets';
 import Boundary from './boundary';
 import { useAndroid } from './android';
@@ -345,6 +345,21 @@ const Main: React.FC<{ session: Session; onSession: (s: Session) => void; onAddP
         return { ...all, [selected ?? '']: typeof text === 'function' ? text(now) : text };
     }), [selected]);
     const openTask = useCallback((ws: string, id: string) => go(ws, { kind: 'task', id }), [go]);
+    const onScreen = page.kind === 'task' ? page.id : null;
+    useEffect(() => void api.taskOnScreen(onScreen).catch(() => undefined), [onScreen]);
+    // A notification was clicked; one may have started the app.
+    const openRef = useRef(openTask);
+    openRef.current = openTask;
+    useEffect(() => {
+        const look = () => void api.taskToOpen().then((t) => {
+            if (!t) return;
+            setOverlay(null);
+            openRef.current(t.workspaceId, t.threadId);
+        }, () => undefined);
+        look();
+        const off = onOpenTask(look);
+        return () => void off.then((f) => f());
+    }, []);
     return (
         <div className="app">
             <Sidebar

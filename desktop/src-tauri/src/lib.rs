@@ -14,15 +14,17 @@ pub mod handoff;
 pub mod history;
 pub mod library;
 pub mod mcps;
+pub mod notify;
 pub mod proxy;
 pub mod recorder;
 pub mod session;
 pub mod setup;
+pub mod watcher;
 
 use backend::{Backend, Job, Login, Res, SessionInfo};
 use chats::{ChatEvent, Notice, Sink};
 use serde_json::Value;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Emitter, Manager, State};
 
 type App<'a> = State<'a, Arc<Backend>>;
@@ -38,30 +40,71 @@ struct ChatMessage<'a> {
 /// Events to the page, and system notifications while the window is not in front.
 struct Window(AppHandle);
 
+/// The task on screen, and one to open because its notification was clicked.
+#[derive(Default)]
+struct Attention {
+    on_screen: Mutex<Option<String>>,
+    to_open: Mutex<Option<notify::Place>>,
+}
+
 impl Sink for Window {
     fn event(&self, thread_id: &str, event: ChatEvent) {
         let _ = self.0.emit("chat", ChatMessage { thread_id, event });
     }
 
-    fn notice(&self, _thread_id: &str, title: &str, notice: Notice) {
+    fn notice(&self, workspace_id: &str, thread_id: &str, title: &str, notice: Notice) {
         let focused = self.0.get_webview_window("main").and_then(|w| w.is_focused().ok()).unwrap_or(false);
-        if focused {
+        let is_seen = self.0.state::<Attention>().on_screen.lock().unwrap_or_else(|e| e.into_inner()).as_deref() == Some(thread_id);
+        // What needs the person is also said when they look at something else here.
+        if focused && (is_seen || matches!(notice, Notice::Finished(_))) {
             return;
         }
-        let (head, body) = match notice {
-            Notice::NeedsYou(what) => ("Strobes needs you", format!("{title}\n{what}")),
-            Notice::Finished(s) if s == "completed" => ("Task finished", title.to_string()),
-            Notice::Finished(s) => ("Task stopped", format!("{title}\n{s}")),
+        let has_sound = matches!(notice, Notice::NeedsYou { .. });
+        let (head, body, approval_id) = match notice {
+            Notice::NeedsYou { what, approval_id } => ("Strobes needs you", format!("{title}\n{what}"), approval_id),
+            Notice::Finished(s) if s == "completed" => ("Task finished", title.to_string(), None),
+            Notice::Finished(s) => ("Task stopped", format!("{title}\n{s}"), None),
         };
-        // The plugin's way says nothing about whether macOS lets them through.
-        #[cfg(target_os = "macos")]
-        tauri::async_runtime::spawn(setup::mac::notify(head.to_string(), body));
-        #[cfg(not(target_os = "macos"))]
-        {
-            use tauri_plugin_notification::NotificationExt;
-            let _ = self.0.notification().builder().title(head).body(body).show();
-        }
+        let place = notify::Place { org_id: self.0.state::<Arc<Backend>>().org_id(), workspace_id: workspace_id.into(), thread_id: thread_id.into(), approval_id };
+        notify::send(notify::Note { title: head.into(), body: body.trim().into(), place: Some(place), has_sound });
     }
+}
+
+/// A notification was clicked, or decided on.
+fn follow(app: &AppHandle, place: notify::Place, said: notify::Said) {
+    let backend = app.state::<Arc<Backend>>().inner().clone();
+    let is_here = backend.org_id() == place.org_id;
+    let approval_id = match (said, &place.approval_id) {
+        (notify::Said::Approve | notify::Said::Reject, Some(id)) if is_here => id.clone(),
+        _ => {
+            show(app);
+            // One of another organization only brings the window.
+            if is_here {
+                *app.state::<Attention>().to_open.lock().unwrap_or_else(|e| e.into_inner()) = Some(place);
+                let _ = app.emit("open-task", ());
+            }
+            return;
+        }
+    };
+    tauri::async_runtime::spawn(async move {
+        if let Err(why) = backend.decide_approval(&place.workspace_id, &place.thread_id, &approval_id, said == notify::Said::Approve).await {
+            let title = if said == notify::Said::Approve { "It wasn’t approved" } else { "It wasn’t rejected" };
+            let place = notify::Place { approval_id: None, ..place };
+            notify::send(notify::Note { title: title.into(), body: why, place: Some(place), has_sound: true });
+        }
+    });
+}
+
+/// Which task the page shows; none on its other pages.
+#[tauri::command]
+fn task_on_screen(attention: State<'_, Attention>, thread_id: Option<String>) {
+    *attention.on_screen.lock().unwrap_or_else(|e| e.into_inner()) = thread_id;
+}
+
+/// Once: the task a notification asked for, maybe before the page was there.
+#[tauri::command]
+fn task_to_open(attention: State<'_, Attention>) -> Option<notify::Place> {
+    attention.to_open.lock().unwrap_or_else(|e| e.into_inner()).take()
 }
 
 #[tauri::command]
@@ -714,7 +757,7 @@ fn put_away(window: tauri::Window) {
     static SAID: std::sync::Once = std::sync::Once::new();
     SAID.call_once(|| {
         let body = "Your tasks go on. Click Strobes in the Dock to see them, or quit it there to stop them.";
-        tauri::async_runtime::spawn(setup::mac::notify("Strobes is still running".into(), body.into()));
+        notify::send(notify::Note { title: "Strobes is still running".into(), body: body.into(), place: None, has_sound: false });
     });
     if !window.is_fullscreen().unwrap_or(false) {
         let _ = window.hide();
@@ -745,18 +788,20 @@ fn show(app: &AppHandle) {
 
 pub fn run() {
     backend::prepare_process();
-    let app = tauri::Builder::default();
-    #[cfg(not(target_os = "macos"))]
-    let app = app.plugin(tauri_plugin_notification::init());
-    app.plugin(tauri_plugin_single_instance::init(|app, _, _| show(app)))
+    tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _, _| show(app)))
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             app.manage(Watching::default());
             app.manage(Phone::default());
             let sink = Arc::new(Window(app.handle().clone()));
-            let backend = Arc::new(Backend::new(sink));
+            let backend = Arc::new(Backend::new(sink.clone()));
             app.manage(backend.clone());
+            app.manage(Attention::default());
+            let handle = app.handle().clone();
+            notify::listen(move |place, said| follow(&handle, place, said));
+            tauri::async_runtime::spawn(watcher::watch(backend.clone(), sink));
             tauri::async_runtime::spawn(recorder::watch_all());
             // Tasks started earlier may be on a model here.
             let own = backend.clone();
@@ -801,6 +846,8 @@ pub fn run() {
             attached,
             stop_task,
             decide_approval,
+            task_on_screen,
+            task_to_open,
             answer,
             workflow_action,
             jobs,

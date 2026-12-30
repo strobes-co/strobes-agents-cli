@@ -137,7 +137,7 @@ impl Sink for Log {
     fn event(&self, _: &str, event: ChatEvent) {
         self.events.lock().unwrap().push(event);
     }
-    fn notice(&self, _: &str, _: &str, notice: Notice) {
+    fn notice(&self, _: &str, _: &str, _: &str, notice: Notice) {
         self.notices.lock().unwrap().push(notice);
     }
 }
@@ -288,7 +288,7 @@ async fn a_question_is_noticed_and_answered() {
     app.run_here(&ws, &thread, "t").await.unwrap();
     until("the run ended", || log.events.lock().unwrap().iter().any(|e| matches!(e, ChatEvent::Finished { .. }))).await;
     // A run that stops to ask hasn't finished.
-    assert_eq!(*log.notices.lock().unwrap(), vec![Notice::NeedsYou("Code?".into())]);
+    assert_eq!(*log.notices.lock().unwrap(), vec![Notice::NeedsYou { what: "Code?".into(), approval_id: None }]);
 
     app.answer(&thread, &question, json!({"otp": "1"})).await.unwrap();
     let sent = server.sent("interrupt.response");

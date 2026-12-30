@@ -54,13 +54,13 @@ pub enum ChatEvent {
 /// Something worth a system notification.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Notice {
-    NeedsYou(String),
+    NeedsYou { what: String, approval_id: Option<String> },
     Finished(String),
 }
 
 pub trait Sink: Send + Sync + 'static {
     fn event(&self, thread_id: &str, event: ChatEvent);
-    fn notice(&self, thread_id: &str, title: &str, notice: Notice);
+    fn notice(&self, workspace_id: &str, thread_id: &str, title: &str, notice: Notice);
 }
 
 struct Attached {
@@ -376,14 +376,14 @@ impl Chats {
                         AppEvent::RunStarted => (idle_since, over_since) = (None, None),
                         AppEvent::LocalLine { call_id, line } => lock(&self.output).push(&call_id, line),
                         AppEvent::Interrupt { title: question, .. } =>
-                            self.sink.notice(&thread_id, &title, Notice::NeedsYou(question)),
-                        AppEvent::ApprovalRequest { preview, .. } =>
-                            self.sink.notice(&thread_id, &title, Notice::NeedsYou(preview)),
+                            self.sink.notice(&workspace_id, &thread_id, &title, Notice::NeedsYou { what: question, approval_id: None }),
+                        AppEvent::ApprovalRequest { id, preview, .. } =>
+                            self.sink.notice(&workspace_id, &thread_id, &title, Notice::NeedsYou { what: preview, approval_id: Some(id).filter(|i| !i.is_empty()) }),
                         AppEvent::RunFinished(status) => {
                             idle_since = Some(tokio::time::Instant::now());
                             over_since = over_since.or(idle_since);
                             if lock(&waiting).is_empty() {
-                                self.sink.notice(&thread_id, &title, Notice::Finished(status.clone()));
+                                self.sink.notice(&workspace_id, &thread_id, &title, Notice::Finished(status.clone()));
                             }
                             self.sink.event(&thread_id, ChatEvent::Finished { status });
                         }
