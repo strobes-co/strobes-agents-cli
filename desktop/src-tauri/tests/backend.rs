@@ -174,6 +174,14 @@ fn local(command: &str) -> Value {
 }
 
 #[tokio::test]
+async fn a_task_has_a_page_on_the_web() {
+    let (app, _) = backend("https://a.strobes.co/api");
+    let thread = id();
+    assert_eq!(app.task_url(&thread).unwrap(), format!("https://a.strobes.co/organizations/org/apps/ctem/ai/chat/{thread}"));
+    assert!(app.task_url("../x").is_err());
+}
+
+#[tokio::test]
 async fn a_started_task_runs_here_in_its_workspace() {
     let (thread, ws) = (id(), id());
     let server = Server {

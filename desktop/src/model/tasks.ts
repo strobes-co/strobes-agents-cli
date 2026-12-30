@@ -96,7 +96,8 @@ export function listRequests(threads: Thread[], approvals: Approval[]): TaskRequ
                 threadId: t.id,
                 taskName: taskTitle(t.title),
                 since: t.updated_at,
-                title: 'The agent has a question',
+                // The list doesn't say which: a question, or a run the server paused.
+                title: 'Paused until you look at it',
             }),
         );
     return requests;

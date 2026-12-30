@@ -40,12 +40,23 @@ export type Item =
     | { kind: 'agent'; key: string; name: string; title: string; state: 'running' | 'done' | 'failed'; items: Item[] }
     | { kind: 'approval'; key: string; id: string; text: string; state: string }
     | { kind: 'question'; key: string; question: Question; state: string }
+    /** What it set out to do. */
+    | { kind: 'plan'; key: string; text: string; steps: number }
     | { kind: 'note'; key: string; tone: 'error' | 'info'; text: string };
+
+/** Stopped by the server, to be resumed by a person. */
+export interface Paused {
+    runId: string;
+    at: string | null;
+    /** How long nothing was heard of it, when that is why. */
+    silentMinutes?: number;
+}
 
 export interface Transcript {
     items: Item[];
     /** The question the agent waits on, if any. */
     question?: Question;
+    paused?: Paused;
     /** Its last run has begun and not ended, whatever the list of tasks still says. */
     isGoing: boolean;
 }
@@ -117,6 +128,7 @@ export function buildTranscript(events: EventMap): Transcript {
     const files = new Set<string>();
     const questions = new Map<string, Extract<Item, { kind: 'question' }>>();
     let isGoing = false;
+    let paused: Paused | undefined;
 
     /** Where an event shows: a sub-agent's own list, or the conversation. */
     const listFor = (e: SavedEvent, p: Record<string, unknown>): Item[] => {
@@ -135,6 +147,11 @@ export function buildTranscript(events: EventMap): Transcript {
         const p = e.payload ?? {};
         const text = str(p.text).trim();
         const [group, step = str(p.status)] = e.type.split('.');
+        // Something came after the pause: it was resumed.
+        if (paused && group !== 'run') {
+            paused = undefined;
+            isGoing = true;
+        }
 
         if (e.type === 'message.created') {
             if (e.actor === 'user' && text) items.push({ kind: 'user', key: e.id, text, at: e.ts });
@@ -173,6 +190,9 @@ export function buildTranscript(events: EventMap): Transcript {
                     listFor(e, p).push(item);
                 }
             }
+        } else if (group === 'preflight') {
+            const plan = str(p.plan).trim();
+            if (step === 'completed' && plan) items.push({ kind: 'plan', key: e.id, text: plan, steps: num(p.steps) ?? 0 });
         } else if (e.type === 'artifact.ready') {
             const name = str(p.name);
             if (name && !files.has(name)) {
@@ -216,9 +236,16 @@ export function buildTranscript(events: EventMap): Transcript {
         } else if (e.type === 'run.canceled') {
             items.push({ kind: 'note', key: e.id, tone: 'info', text: 'Stopped.' });
         }
-        if (e.type === 'run.started') isGoing = true;
+        if (e.type === 'run.started') {
+            isGoing = true;
+            paused = undefined;
+        }
         if (e.type === 'run.failed' || e.type === 'run.canceled' || e.type === 'run.completed') {
             isGoing = false;
+            const metrics = (p.metrics ?? {}) as Record<string, unknown>;
+            // Paused for an answer, it goes on with the answer.
+            const isPaused = p.status === 'interrupted' && metrics.paused_reason === 'stale' && !!e.runId;
+            paused = isPaused ? { runId: e.runId!, at: str(metrics.paused_at) || e.ts, silentMinutes: num(metrics.silent_minutes) } : undefined;
             // Nothing goes on after its run: a call without an answer was cut off.
             tools.forEach((t) => {
                 if (t.state === 'running') t.state = 'failed';
@@ -242,7 +269,7 @@ export function buildTranscript(events: EventMap): Transcript {
     });
 
     const open = [...questions.values()].filter((q) => q.state === 'requested').pop();
-    return { items, question: open?.question, isGoing };
+    return { items, question: open?.question, paused, isGoing };
 }
 
 /** Text still being written, by who writes it ('' is the main agent). */
@@ -305,7 +332,7 @@ function span(items: Item[]): number {
 export function splitWork(blocks: Block[], pending: Set<string>): { work: Block[]; shown: Block[] } {
     const answer = blocks.reduce((last, b, i) => (b.kind === 'text' ? i : last), -1);
     const isWork = (b: Block, i: number) =>
-        b.kind === 'steps' || b.kind === 'agent' || (b.kind === 'text' && i !== answer) || (b.kind === 'question' && b.state !== 'requested') || (b.kind === 'approval' && !pending.has(b.id));
+        b.kind === 'steps' || b.kind === 'agent' || (b.kind === 'plan' && answer >= 0) || (b.kind === 'text' && i !== answer) || (b.kind === 'question' && b.state !== 'requested') || (b.kind === 'approval' && !pending.has(b.id));
     return { work: blocks.filter(isWork), shown: blocks.filter((b, i) => !isWork(b, i)) };
 }
 

@@ -207,6 +207,18 @@ fn open_link(handle: AppHandle, url: String) -> Res<()> {
     open_url(&handle, &url)
 }
 
+/// The same task in the web console.
+#[tauri::command]
+fn open_task_on_web(app: App<'_>, handle: AppHandle, thread_id: String) -> Res<()> {
+    open_url(&handle, &app.task_url(&thread_id)?)
+}
+
+/// A run the server paused goes on from where it stopped.
+#[tauri::command]
+async fn resume_run(app: App<'_>, run_id: String) -> Res<()> {
+    app.resume_run(&run_id).await
+}
+
 #[tauri::command]
 fn open_folder(handle: AppHandle, workspace_id: String) -> Res<()> {
     use tauri_plugin_opener::OpenerExt;
@@ -528,6 +540,8 @@ pub fn run() {
             job_stop,
             open_link,
             open_folder,
+            open_task_on_web,
+            resume_run,
             set_hide_browser,
             stop_all,
             files,

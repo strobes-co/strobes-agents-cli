@@ -195,6 +195,14 @@ fn slim(mut e: Value) -> Option<Value> {
     Some(e)
 }
 
+/// A run that isn't there is named; a server older than this has no such address.
+fn why_not_resumed(e: String) -> String {
+    if e.contains("404") && !e.contains("Run not found") {
+        return "This server can’t resume a task from the app yet. Open it on the web and click “Resume run” there.".into();
+    }
+    e
+}
+
 impl Backend {
     pub fn new(sink: Arc<dyn Sink>) -> Self {
         let (name, profile) = session::initial();
@@ -478,6 +486,18 @@ impl Backend {
         self.chats.attach(target).await.map_err(|e| format!("Couldn't connect to the task: {e:#}"))
     }
 
+    pub fn task_url(&self, thread_id: &str) -> Res<String> {
+        let profile = self.profile();
+        let base = profile.http_base().map_err(text)?;
+        let site = base.trim_end_matches('/').trim_end_matches("/api");
+        Ok(format!("{site}/organizations/{}/apps/ctem/ai/chat/{}", profile.org_id, uuid(thread_id)?))
+    }
+
+    pub async fn resume_run(&self, run_id: &str) -> Res<()> {
+        let path = format!("/cli/runs/{}/resume/", uuid(run_id)?);
+        self.api()?.cli_json("POST", &path, Some(json!({}))).await.map(|_| ()).map_err(|e| why_not_resumed(text(e)))
+    }
+
     /// Stop the task's runs wherever they execute, and its commands here.
     pub async fn stop_task(&self, workspace_id: &str, thread_id: &str) -> Res<()> {
         jobs::kill_thread(thread_id);
@@ -637,6 +657,14 @@ impl Backend {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_older_server_sends_to_the_web() {
+        assert!(why_not_resumed("HTTP 404 — POST https://x/resume/\nNot Found".into()).contains("on the web"));
+        for other in ["HTTP 404: Run not found", "HTTP 409: This run is not paused."] {
+            assert_eq!(why_not_resumed(other.into()), other);
+        }
+    }
 
     #[test]
     fn only_web_links_open() {

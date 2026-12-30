@@ -70,6 +70,22 @@ const Steps: React.FC<{ steps: Step[]; isWorking: boolean }> = ({ steps, isWorki
     );
 };
 
+const Plan: React.FC<{ item: Extract<Item, { kind: 'plan' }>; isAlone: boolean }> = ({ item, isAlone }) => {
+    // All there is of a task that got no further is worth reading.
+    const [isOpen, setIsOpen] = useState(isAlone);
+    return (
+        <div className="step">
+            <button type="button" aria-expanded={isOpen} onClick={() => setIsOpen((o) => !o)}>
+                <ListChecked size={16} />
+                <span className="step__label">Planned</span>
+                <span className="step__what">{item.steps > 0 ? `${item.steps} step${item.steps === 1 ? '' : 's'}` : ''}</span>
+                <ChevronRight size={16} className="chevron" />
+            </button>
+            <Fold open={isOpen}><div className="step__body"><Md text={item.text} /></div></Fold>
+        </div>
+    );
+};
+
 const SubAgent: React.FC<{ item: Extract<Item, { kind: 'agent' }> }> = ({ item }) => {
     const [isOpen, setIsOpen] = useState(false);
     const count = item.items.filter((i) => i.kind === 'tool').length;
@@ -146,6 +162,8 @@ const Blocks: React.FC<{ blocks: Block[]; isWorking: boolean; approvals?: Decide
                     return <motion.div key={b.key} {...arrive}><Steps steps={b.steps} isWorking={isWorking && i === blocks.length - 1} /></motion.div>;
                 case 'agent':
                     return <motion.div key={b.key} {...arrive}><SubAgent item={b} /></motion.div>;
+                case 'plan':
+                    return <motion.div key={b.key} {...arrive}><Plan item={b} isAlone={blocks.length === 1 && !isWorking} /></motion.div>;
                 case 'approval':
                     return <motion.div key={b.key} {...arrive}><Approval item={b} on={approvals} /></motion.div>;
                 case 'ui':

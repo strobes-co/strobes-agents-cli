@@ -489,6 +489,9 @@ kbd { margin-inline-start: 8px; color: var(--text-3); font: inherit; }
 
 .here { display: flex; align-items: center; gap: 12px; margin-bottom: 8px; padding: 8px 8px 8px 13px; background: var(--layer); border-inline-start: 3px solid var(--cds-support-info); }
 .here p { flex: 1; min-width: 0; }
+.here--paused { padding-block: 12px; border-color: var(--cds-support-warning); }
+.here--paused > svg { flex: none; color: var(--yellow); }
+.here--paused p { line-height: 1.42857; }
 /* In the gutter beside the words, never over them. */
 .to-end { position: absolute; top: -48px; left: 24px; z-index: 2; }
 .chat__foot::before { position: absolute; right: 0; bottom: 100%; left: 0; height: 24px; background: linear-gradient(to top, var(--bg), transparent); content: ''; pointer-events: none; }

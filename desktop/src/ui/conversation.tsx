@@ -1,13 +1,13 @@
 /** One task: what was said, what the agents did, and a box to say more. */
 
-import { ArrowDown, ConnectionSignalOff, Laptop } from '@carbon/icons-react';
+import { ArrowDown, ConnectionSignalOff, Laptop, PauseFilled } from '@carbon/icons-react';
 import { AnimatePresence, motion, MotionConfig } from 'motion/react';
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { api, type RunOptions } from '../api';
-import { withSuggestion, type TaskRequest, type TaskState } from '../model/tasks';
-import { toTurns } from '../model/transcript';
+import { shortAge, withSuggestion, type TaskRequest, type TaskState } from '../model/tasks';
+import { toTurns, type Paused } from '../model/transcript';
 import Composer from './composer';
-import { Button, IconButton } from './kit';
+import { Button, IconButton, Spinner } from './kit';
 import Md from './markdown';
 import { move, pop } from './motion';
 import QuestionForm from './question-form';
@@ -94,7 +94,7 @@ const Conversation: React.FC<ConversationProps> = ({
     const [isAttaching, setIsAttaching] = useState(false);
     const [limit, setLimit] = useState(PAGE);
     const { scroller, follows, isAway, toEnd, onScroll } = useStickToEnd();
-    const { items, live, question, loaded, error, reconnecting, refresh } = data;
+    const { items, live, question, paused, loaded, error, reconnecting, refresh } = data;
     const isRunning = state === 'running' || state === 'queued';
     const turns = useMemo(() => toTurns(items), [items]);
     const shown = turns.slice(-limit);
@@ -188,7 +188,7 @@ const Conversation: React.FC<ConversationProps> = ({
                     {loaded && isRunning && !lastIsAgent && <motion.div className="turn" initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ delay: 0.15 }}><AgentHead state={state} /></motion.div>}
                     {writing.map((l, i) => <Writing key={i} text={l.text} onGrow={toEnd} />)}
                     {thinking && isRunning && <Thinking text={thinking.text} onGrow={toEnd} />}
-                    {loaded && turns.length === 0 && !isRunning && !sent && !error && <p className="noted">Nothing has been said here yet.</p>}
+                    {loaded && turns.length === 0 && !isRunning && !sent && !error && !paused && <p className="noted">{state === 'waiting' ? 'This task is paused. The server doesn’t say why.' : 'Nothing has been said here yet.'}</p>}
                     {error && <p className="noted noted--error">{error}</p>}
                 </div>
             </div>
@@ -201,6 +201,7 @@ const Conversation: React.FC<ConversationProps> = ({
                     )}
                 </AnimatePresence>
                 <AnimatePresence mode="popLayout">
+                    {paused && !question && !isRunning && !waitsForSaved && <PausedRun key={paused.runId} threadId={threadId} paused={paused} onResumed={() => { data.markRunning(); onChanged(); }} />}
                     {question && <QuestionForm key={question.id} threadId={threadId} question={question} onAnswered={onChanged} />}
                     {isRunning && !isAttached && loaded && !waitsForSaved && (
                         <motion.div key="here" className="here" initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0, transition: { ...move, delay: 0.5 } }} exit={{ opacity: 0 }}>
@@ -221,6 +222,35 @@ const Conversation: React.FC<ConversationProps> = ({
                 </Composer>
             </div>
         </div>
+    );
+};
+
+/** The server stopped it for being silent. It goes on only when someone says so. */
+const PausedRun: React.FC<{ threadId: string; paused: Paused; onResumed: () => void }> = ({ threadId, paused, onResumed }) => {
+    const { fail } = useToasts();
+    const [isResuming, setIsResuming] = useState(false);
+    const resume = async () => {
+        setIsResuming(true);
+        try {
+            await api.resumeRun(paused.runId);
+            onResumed();
+        } catch (e) {
+            fail(e);
+            setIsResuming(false);
+        }
+    };
+    const silent = paused.silentMinutes;
+    return (
+        <motion.div className="here here--paused" role="status" initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0, transition: move }} exit={{ opacity: 0 }}>
+            <PauseFilled size={16} />
+            <p>
+                <strong>Paused{shortAge(paused.at) && shortAge(paused.at) !== 'now' ? ` ${shortAge(paused.at)} ago` : ''}.</strong>{' '}
+                {silent ? `Nothing came from the agent for ${silent} minute${silent === 1 ? '' : 's'}, so the server stopped it. ` : 'The server stopped it. '}
+                It hasn’t asked you anything. Resume to go on from where it was.
+            </p>
+            <Button look="line" onClick={() => void api.openTaskOnWeb(threadId).catch(fail)}>Open on the web</Button>
+            <Button look="solid" disabled={isResuming} onClick={() => void resume()}>{isResuming && <Spinner />}{isResuming ? 'Resuming' : 'Resume'}</Button>
+        </motion.div>
     );
 };
 

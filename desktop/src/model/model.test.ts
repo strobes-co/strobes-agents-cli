@@ -149,6 +149,31 @@ describe('live text', () => {
     });
 });
 
+describe('a run the server paused', () => {
+    const E = (seq: number, type: string, payload: Record<string, unknown> = {}) => ({ id: `z${seq}`, seq, ts: '2026-01-01T00:00:00Z', type, actor: 'system', agentName: null, taskId: null, runId: 'r1', payload });
+    const start = [E(1, 'run.started'), E(2, 'preflight', { status: 'started' }), E(3, 'preflight', { status: 'completed', plan: '1. Sign in', steps: 5 })];
+    const pause = E(4, 'run.completed', { status: 'interrupted', metrics: { paused_reason: 'stale', silent_minutes: 48, paused_at: '2026-01-01T01:00:00Z' } });
+    const read = (list: ReturnType<typeof E>[]) => buildTranscript(mergeEvents(new Map(), list));
+
+    it('says so, and shows the plan', () => {
+        const t = read([...start, pause]);
+        expect(t.paused).toEqual({ runId: 'r1', at: '2026-01-01T01:00:00Z', silentMinutes: 48 });
+        expect(t.isGoing).toBe(false);
+        expect(t.items).toEqual([{ kind: 'plan', key: 'z3', text: '1. Sign in', steps: 5 }]);
+    });
+
+    it('is over once something comes after it', () => {
+        const t = read([...start, pause, E(5, 'thinking.completed', { text: 'On with it' })]);
+        expect(t.paused).toBeUndefined();
+        expect(t.isGoing).toBe(true);
+    });
+
+    it('is not one that waits for an answer, or that ended', () => {
+        expect(read([...start, E(4, 'run.completed', { status: 'interrupted', metrics: { paused_reason: 'awaiting_input' } })]).paused).toBeUndefined();
+        expect(read([...start, E(4, 'run.completed', { status: 'completed' })]).paused).toBeUndefined();
+    });
+});
+
 describe('tasks', () => {
     const threads = [thread('a', 'running'), thread('b', 'completed'), thread('c', 'queued'), thread('d', 'interrupted')];
 
@@ -164,7 +189,7 @@ describe('tasks', () => {
         expect(r.map((x) => [x.threadId, x.title, x.approvalId])).toEqual([
             ['b', 'Create p', 'p'],
             ['a', 'Approve 2 actions', undefined],
-            ['d', 'The agent has a question', undefined],
+            ['d', 'Paused until you look at it', undefined],
         ]);
     });
 

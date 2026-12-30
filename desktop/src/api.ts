@@ -198,6 +198,7 @@ export interface SavedEvent {
     actor: string;
     agentName: string | null;
     taskId: string | null;
+    runId?: string | null;
     payload: Record<string, unknown> | null;
 }
 
@@ -265,6 +266,8 @@ export const api = {
         invoke<void>('run_here', { workspaceId, threadId, title }),
     attached: () => invoke<string[]>('attached'),
     stopTask: (workspaceId: string, threadId: string) => invoke<void>('stop_task', { workspaceId, threadId }),
+    resumeRun: (runId: string) => invoke<void>('resume_run', { runId }),
+    openTaskOnWeb: (threadId: string) => invoke<void>('open_task_on_web', { threadId }),
     stopAll: (workspaceId: string) => invoke<void>('stop_all', { workspaceId }),
     decideApproval: (workspaceId: string, threadId: string, approvalId: string, approve: boolean) =>
         invoke<void>('decide_approval', { workspaceId, threadId, approvalId, approve }),
