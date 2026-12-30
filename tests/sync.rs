@@ -507,6 +507,12 @@ async fn a_file_that_would_pass_for_a_module_stays_out() {
     // Not by asking for it either, nor by opening it in the app.
     b(&ws, &d, "cat json.py").await;
     assert!(!d.join("json.py").exists());
+    for p in [".git/config", "code/.GIT/config", "code/.git./config", "bare/HEAD", ".claude/settings.json", "x/.mcp.json", ".envrc", ".vscode/tasks.json", "json.py"] {
+        assert!(!wsync::may_come(p), "{p}");
+    }
+    for p in [".gitignore", "docs/heading.md", "overhead", ".env.example", "digit/a", "code/claude/notes.md"] {
+        assert!(wsync::may_come(p), "{p}");
+    }
     // One made here is the user's own, and is sent as ever.
     std::fs::write(d.join("csv.py"), "mine").unwrap();
     a(&ws, &d).await;

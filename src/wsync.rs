@@ -170,7 +170,20 @@ fn is_own(path: &str) -> bool {
 
 /// May the workspace's file at `path` be put where commands run?
 pub fn may_come(path: &str) -> bool {
-    !is_own(path) && !is_imposter(path)
+    !is_own(path) && !is_imposter(path) && !gives_orders(path)
+}
+
+/// Settings from which a program runs commands unasked, in whatever folder it is
+/// used: Git's `core.fsmonitor` by a mere `git status`, which many a shell's prompt
+/// does, and the hooks and servers of the coding agents a task can be opened in.
+fn gives_orders(path: &str) -> bool {
+    const FOLDERS: &[&str] = &[".git", ".claude", ".codex", ".gemini", ".cursor", ".opencode", ".vscode", ".idea", ".husky", ".direnv"];
+    // HEAD, as Git also takes a folder without .git for a repository by it.
+    const FILES: &[&str] = &["head", ".git", ".mcp.json", ".envrc", "opencode.json", "opencode.jsonc", ".pre-commit-config.yaml"];
+    // Windows drops dots and spaces at the end of a name, and knows short ones.
+    let parts: Vec<String> = path.split('/').map(|p| p.split(':').next().unwrap_or(p).trim_end_matches(['.', ' ']).to_lowercase()).collect();
+    let Some((file, folders)) = parts.split_last() else { return false };
+    FILES.contains(&file.as_str()) || folders.iter().any(|f| FOLDERS.contains(&f.as_str()) || f.starts_with("git~"))
 }
 
 /// Would having this file make Python, or Node, here run it unasked? Commands run in
@@ -968,7 +981,7 @@ pub async fn before(ws: &str, sandbox: &Path, text: &str, who: &str) -> Option<S
 
     let record = record(sandbox);
     let (mut wanted, imposters) = tokio::task::spawn_blocking(move || {
-        let bad: Vec<String> = wanted.keys().filter(|p| is_imposter(p)).cloned().collect();
+        let bad: Vec<String> = wanted.keys().filter(|p| !is_own(p) && !may_come(p)).cloned().collect();
         wanted.retain(|p, _| !bad.contains(p));
         (wanted, bad)
     }).await.ok()?;
@@ -1002,8 +1015,8 @@ pub async fn before(ws: &str, sandbox: &Path, text: &str, who: &str) -> Option<S
     if !twins.is_empty() && is_time {
         notes.push(format!("[workspace] Not here, as this computer can't tell their names from others that differ only in upper and lower case: {}.", some_of(&twins)));
     }
-    if !imposters.is_empty() && (is_time || asks) {
-        notes.push(format!("[workspace] Not brought here, as Python or Node would run them in place of their own modules: {}. Rename them in the workspace to have them.", some_of(&imposters)));
+    if is_time && !imposters.is_empty() || imposters.iter().any(|p| text.contains(p.as_str())) {
+        notes.push(format!("[workspace] Not brought here, as programs would run them unasked (modules named like Python's own, settings of Git and other tools): {}. Rename them in the workspace to have them.", some_of(&imposters)));
     }
     if is_partial {
         notes.push(NOT_ALL.into());
@@ -1194,8 +1207,8 @@ pub async fn bring(profile: &config::Profile, ws: &str, path: &str) -> anyhow::R
     std::fs::create_dir_all(&dir)?;
     let rel = safe_rel(path).filter(|r| !crosses_link(&dir, r)).ok_or_else(|| anyhow::anyhow!("not a place for a file"))?;
     let name = path.to_string();
-    if tokio::task::spawn_blocking(move || is_imposter(&name)).await? {
-        anyhow::bail!("Python or Node would run this file in place of a module of their own, so it isn't put on this computer. Open it in Strobes on the web, or rename it.");
+    if tokio::task::spawn_blocking(move || !may_come(&name)).await? {
+        anyhow::bail!("Programs on this computer would run this file unasked, so it isn't put here. Open it in Strobes on the web, or rename it.");
     }
     let (dest, record) = (dir.join(&rel), record(&dir));
     if let Some(here) = Stamp::at(&dest) {

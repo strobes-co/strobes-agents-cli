@@ -2193,7 +2193,7 @@ fn extract_zip_bytes(bytes: Vec<u8>, target: &std::path::Path) -> Result<Vec<Str
         let Some(rel) = entry.enclosed_name() else { continue };
         // Commands run in the mirror; a folder of the user's own gets everything.
         if is_mirror && !wsync::may_come(&rel.to_string_lossy().replace('\\', "/")) {
-            println!("  left out, as Python or Node would run it in place of its own: {}", rel.display());
+            println!("  left out, as programs here would run it unasked: {}", rel.display());
             continue;
         }
         let out = target.join(&rel);
