@@ -1,11 +1,11 @@
 /** Every request agents record, as it comes in. */
 
-import { Activity, Close, Copy, Download, Search } from '@carbon/icons-react';
+import { Activity, ChevronDown, Close, Copy, Download, Search } from '@carbon/icons-react';
 import React, { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import { api, errorText, type ProxyStatus } from '../../api';
-import { asCurl, isWeb, joinRows, matchExchange, mergeRows, once, pretty, toExchange, type Exchange, type StatusFilter } from '../../model/traffic';
+import { asCurl, askAbout, isWeb, joinRows, matchExchange, mergeRows, once, pretty, toExchange, type Exchange, type StatusFilter } from '../../model/traffic';
 import { CodeBlock } from '../code';
-import { Button, Dialog, IconButton, Segments, Spinner, Switch } from '../kit';
+import { Button, ContextMenu, Dialog, IconButton, Segments, Spinner, Switch } from '../kit';
 import { useToasts } from '../toasts';
 import { bytes, Empty, useSave } from './common';
 import { Loading } from '../turns';
@@ -157,7 +157,8 @@ const Message: React.FC<{ title: string; first: string; headers: [string, string
     );
 };
 
-const Traffic: React.FC<{ workspaceId: string }> = ({ workspaceId }) => {
+/** `onAsk` puts a message in the box for the person to read, change and send. */
+const Traffic: React.FC<{ workspaceId: string; onAsk: (text: string) => void }> = ({ workspaceId, onAsk }) => {
     const { say, fail } = useToasts();
     const [isLive, setIsLive] = useState(true);
     const { rows, isReady, hasOlder, tableId, error, more, isMore } = useTraffic(workspaceId, isLive);
@@ -167,6 +168,7 @@ const Traffic: React.FC<{ workspaceId: string }> = ({ workspaceId }) => {
     const [query, setQuery] = useState('');
     const [status, setStatus] = useState<StatusFilter>('all');
     const [openId, setOpenId] = useState('');
+    const [menu, setMenu] = useState<{ x: number; y: number; of: Exchange } | null>(null);
     const { saving, save } = useSave();
     const needle = useDeferredValue(query);
     const words = useMemo(() => needle.toLowerCase().split(/\s+/).filter(Boolean), [needle]);
@@ -188,6 +190,19 @@ const Traffic: React.FC<{ workspaceId: string }> = ({ workspaceId }) => {
         );
     }
     const open = rows.find((e) => e.id === openId);
+    const copy = (text: string, done: string) => void navigator.clipboard.writeText(text).then(() => say(done), fail);
+    const actions = (e: Exchange) => [
+        [
+            { label: 'Pentest this endpoint', run: () => onAsk(askAbout(e, 'pentest')) },
+            { label: 'Explain this request', run: () => onAsk(askAbout(e, 'explain')) },
+            { label: 'Give a task about it', run: () => onAsk(askAbout(e, 'task')) },
+        ],
+        [
+            { label: 'Copy as curl', run: () => copy(asCurl(e), 'Copied as curl') },
+            { label: 'Copy address', run: () => copy(e.url, 'Copied') },
+            { label: 'Show only this host', run: () => setQuery(e.host) },
+        ],
+    ];
     const shown = hits.slice(0, MOST);
     return (
         <div className="traffic">
@@ -203,7 +218,7 @@ const Traffic: React.FC<{ workspaceId: string }> = ({ workspaceId }) => {
                 <div className="traffic__head" role="row"><span role="columnheader">Method</span><span role="columnheader">Host</span><span role="columnheader">Path</span><span role="columnheader">Status</span><span role="columnheader">Time</span><span role="columnheader">At</span></div>
                 <div className="traffic__rows">
                     {shown.map((e) => (
-                        <button key={e.id} type="button" role="row" className="traffic__row" aria-selected={e.id === openId} onClick={() => setOpenId(e.id === openId ? '' : e.id)}>
+                        <button key={e.id} type="button" role="row" className="traffic__row" aria-selected={e.id === openId} onClick={() => setOpenId(e.id === openId ? '' : e.id)} onContextMenu={(m) => { m.preventDefault(); setMenu({ x: m.clientX, y: m.clientY, of: e }); }}>
                             <span role="cell">{e.method}</span>
                             <span role="cell" title={e.host}>{e.host}</span>
                             <span role="cell" title={e.path}>{e.path}</span>
@@ -225,7 +240,7 @@ const Traffic: React.FC<{ workspaceId: string }> = ({ workspaceId }) => {
                         {open.from && <span>{open.from === 'proxy' ? 'Proxy' : `Browser ${open.from}`}</span>}
                         {open.evidence && <span>{open.evidence}</span>}
                         <b className="gap" />
-                        <Button look="line" onClick={() => void navigator.clipboard.writeText(asCurl(open)).then(() => say('Copied as curl'), fail)}><Copy size={16} />Copy as curl</Button>
+                        <Button look="line" aria-haspopup="menu" onClick={(m) => { const r = m.currentTarget.getBoundingClientRect(); setMenu({ x: r.left, y: r.bottom, of: open }); }}>Ask the agent<ChevronDown size={16} /></Button>
                         <IconButton label="Close" onClick={() => setOpenId('')}><Close size={16} /></IconButton>
                     </div>
                     <div className="traffic__pair">
@@ -234,6 +249,7 @@ const Traffic: React.FC<{ workspaceId: string }> = ({ workspaceId }) => {
                     </div>
                 </div>
             )}
+            <ContextMenu at={menu} label="This request" groups={menu ? actions(menu.of) : []} onClose={() => setMenu(null)} />
             {dialog}
         </div>
     );

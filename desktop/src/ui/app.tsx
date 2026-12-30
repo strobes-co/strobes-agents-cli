@@ -192,7 +192,7 @@ const WorkspaceView: React.FC<WorkspaceViewProps> = ({ workspace, onRenamed, pag
                                         onFinding={toFinding}
                                         onTest={(text) => { onDraft((now) => withSuggestion(now, text)); onPage({ kind: 'home' }); }}
                                     />
-                                ) : page.kind === 'traffic' ? <Traffic workspaceId={workspace.id} />
+                                ) : page.kind === 'traffic' ? <Traffic workspaceId={workspace.id} onAsk={(text) => { onDraft((now) => withSuggestion(now, text)); onPage({ kind: 'home' }); }} />
                                     : page.kind === 'tables' ? <Tables workspaceId={workspace.id} />
                                     : page.kind === 'paths' ? <AttackPaths workspaceId={workspace.id} onFinding={toFinding} />
                                     : page.kind === 'learnings' ? <Learnings workspaceId={workspace.id} />

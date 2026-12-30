@@ -1,5 +1,5 @@
 import { finished, missingIn, move as moveItem, newWorkflow, otherHead, skillText, slugOf, spoken, variablesIn } from './library';
-import { asCurl, headersOf, isWeb, joinRows, matchExchange, mergeRows, once, toExchange } from './traffic';
+import { asCurl, askAbout, headersOf, isWeb, joinRows, matchExchange, mergeRows, once, toExchange } from './traffic';
 import { describe, expect, it } from 'vitest';
 import type { Approval, Asset, Finding, SavedEvent, Thread } from '../api';
 import { assetName, assetType, findingsOn, sortAssets } from './assets';
@@ -425,6 +425,16 @@ describe('traffic', () => {
         expect(ids([e('n2', 'default', '{}'), e('n1', 'default', '{}'), e('own', 'default', own)])).toEqual(['n2', 'own']);
         expect(ids([e('other', 'admin', '{}'), e('own', 'default', own)])).toEqual(['other', 'own']);
         expect(ids([e('n1', 'default', '{}')])).toEqual(['n1']);
+    });
+
+    it('asks an agent about a request, whole', () => {
+        const e = toExchange({ id: '1', createdAt: '', data: { method: 'POST', url: 'https://a.example/users?id=1', status_code: 200, request_headers: '{"Authorization":"Bearer t"}', request_body: 'x```y' } });
+        const text = askAbout(e, 'pentest');
+        expect(text).toContain('POST a.example/users, which answered 200');
+        expect(text).toContain('Bearer t');
+        expect(text).toContain('````bash');
+        expect(askAbout({ ...e, requestBody: 'z'.repeat(20000) }, 'task').length).toBeLessThan(6500);
+        expect(askAbout({ ...e, status: 0 }, 'explain')).toContain('got no answer');
     });
 
     it('filters by words and status', () => {

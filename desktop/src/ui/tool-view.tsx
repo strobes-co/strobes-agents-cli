@@ -1,13 +1,15 @@
 /** What a tool call did, drawn for what it is. */
 
 import { Checkmark, CircleDash, Launch } from '@carbon/icons-react';
-import React from 'react';
+import React, { useContext } from 'react';
 import { api } from '../api';
 import { toolKind } from '../model/tools';
 import type { Step } from '../model/transcript';
 import { CodeBlock } from './code';
 import { Severity } from './kit';
 import Md from './markdown';
+import { isPicture, Picture } from './picture';
+import { UiContext } from './ui-nodes';
 import { RowsTable, Text, Value, words } from './value';
 
 type Obj = Record<string, unknown>;
@@ -87,6 +89,7 @@ function records(result: Obj): { rows: Obj[]; total?: number } | null {
 }
 
 const ToolView: React.FC<{ tool: Tool }> = ({ tool }) => {
+    const { workspaceId } = useContext(UiContext);
     const { name, state } = tool;
     const args = obj(tool.args);
     const result = obj(tool.result);
@@ -115,6 +118,9 @@ const ToolView: React.FC<{ tool: Tool }> = ({ tool }) => {
     if (name === 'web_search') return <Web result={result} />;
     if (name === 'scratchpad' && str(result.content)) return <Text text={str(result.content)} isDocument />;
     if (state === 'running') return <Value value={args} />;
+    // What a screenshot tool saved, or what an agent looked at.
+    const picture = name === 'view_image' ? str(args.path) : str(result.workspace_path);
+    if (state === 'done' && isPicture(picture)) return <Picture workspaceId={workspaceId} path={picture} fallback={<Value value={Object.keys(result).length ? result : args} />} />;
     const found = records(result);
     if (found) return <RowsTable {...found} />;
     if (typeof tool.result === 'string') return <Text text={tool.result} isDocument />;

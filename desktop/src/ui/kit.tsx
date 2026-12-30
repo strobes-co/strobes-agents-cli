@@ -284,6 +284,56 @@ export const Menu: React.FC<MenuProps> = ({ label, trigger, groups, align = 'sta
     );
 };
 
+// ---- Right-click menu ----
+
+export interface Action {
+    label: string;
+    run: () => void;
+}
+
+/** What can be done with a thing, where it was right-clicked. A line between the groups. */
+export const ContextMenu: React.FC<{ at: { x: number; y: number } | null; label: string; groups: Action[][]; onClose: () => void }> = ({ at, label, groups, onClose }) => {
+    const list = useRef<HTMLDivElement>(null);
+    const back = useRef<Element | null>(null);
+    const [place, setPlace] = useState({ left: 0, top: 0 });
+    useLayoutEffect(() => {
+        const el = list.current;
+        if (!at || !el) return;
+        back.current = document.activeElement;
+        // Never past an edge of the window.
+        setPlace({ left: Math.max(8, Math.min(at.x, window.innerWidth - el.offsetWidth - 8)), top: Math.max(8, Math.min(at.y, window.innerHeight - el.offsetHeight - 8)) });
+        el.focus({ preventScroll: true });
+    }, [at]);
+    const close = () => {
+        onClose();
+        if (back.current instanceof HTMLElement) back.current.focus({ preventScroll: true });
+    };
+    const onKeyDown = (e: React.KeyboardEvent) => {
+        if (e.key === 'Escape' || e.key === 'Tab') {
+            e.preventDefault();
+            e.stopPropagation();
+            close();
+        }
+        if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+        e.preventDefault();
+        const items = [...(list.current?.querySelectorAll<HTMLElement>('[role="menuitem"]') ?? [])];
+        const now = items.indexOf(document.activeElement as HTMLElement);
+        items[e.key === 'ArrowDown' ? (now + 1) % items.length : (Math.max(now, 0) - 1 + items.length) % items.length]?.focus();
+    };
+    return at && createPortal(
+        <div className="menu-layer" onPointerDown={(e) => e.target === e.currentTarget && onClose()} onContextMenu={(e) => { e.preventDefault(); if (e.target === e.currentTarget) onClose(); }}>
+            <div ref={list} className="menu menu--context" role="menu" aria-label={label} tabIndex={-1} style={place} onKeyDown={onKeyDown}>
+                {groups.map((g, i) => (
+                    <div key={i} role="group">
+                        {g.map((a) => <button key={a.label} type="button" role="menuitem" onClick={() => { close(); a.run(); }}>{a.label}</button>)}
+                    </div>
+                ))}
+            </div>
+        </div>,
+        document.body,
+    );
+};
+
 // ---- Dialog ----
 
 export const Dialog: React.FC<{

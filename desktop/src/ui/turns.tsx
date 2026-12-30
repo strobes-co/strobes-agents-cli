@@ -12,6 +12,7 @@ import { CopyButton } from './code';
 import { Button, cx, Fold, Spinner, StateMark } from './kit';
 import Md from './markdown';
 import { rise } from './motion';
+import { isPicture, Picture } from './picture';
 import { useToasts } from './toasts';
 import ToolView from './tool-view';
 import { Nodes, UiContext } from './ui-nodes';
@@ -138,7 +139,7 @@ const Approval: React.FC<{ item: Extract<Item, { kind: 'approval' }>; on?: Decid
 /** Said on each block, not left to the parent: a fold in between would keep it hidden. */
 const arrive = { variants: rise, initial: 'hidden', animate: 'shown' };
 
-/** A file the agent made. It is shown in its folder, never opened. */
+/** A file the agent made: a picture as one, others by name. Never opened. */
 const MadeFile: React.FC<{ name: string }> = ({ name }) => {
     const { workspaceId } = useContext(UiContext);
     const { fail } = useToasts();
@@ -148,7 +149,8 @@ const MadeFile: React.FC<{ name: string }> = ({ name }) => {
         await api.revealFile(workspaceId, name).catch(fail);
         setBusy(false);
     };
-    return <button type="button" className="made" disabled={busy} title="Show in folder" onClick={() => void reveal()}><Document size={16} /><span>{name}</span>{busy && <Spinner size={13} />}</button>;
+    const button = <button type="button" className="made" disabled={busy} title="Show in folder" onClick={() => void reveal()}><Document size={16} /><span>{name}</span>{busy && <Spinner size={13} />}</button>;
+    return isPicture(name) ? <Picture workspaceId={workspaceId} path={name} fallback={button} /> : button;
 };
 
 /** `answer` puts what is said in a bubble; on the way there it is plain text. */

@@ -14,6 +14,7 @@ import Artifacts from './library/artifacts';
 import BrowserPanel from './browser';
 import Connections from './connections';
 import { Button, Confirm, Count, cx, Fold, IconButton, Segments, Spinner, StateMark, type Ask } from './kit';
+import { isPicture, Picture } from './picture';
 import { fade, move, slide } from './motion';
 import { CodeBlock, Coloured, CopyButton } from './code';
 import Md from './markdown';
@@ -284,6 +285,7 @@ const WorkspaceFiles: React.FC<PanelProps> = ({ workspaceId }) => {
         direction.current = 1;
         if (f.isFolder) return setFolder(f.path.replace(/\/$/, ''));
         setOpen({ file: f, text: undefined });
+        if (isPicture(f.name)) return;
         api.readFile(workspaceId, f.path).then(
             (text) => setOpen((o) => (o?.file === f ? { file: f, text } : o)),
             (e) => {
@@ -335,7 +337,7 @@ const WorkspaceFiles: React.FC<PanelProps> = ({ workspaceId }) => {
                     transition={move}
                 >
                     {open ? (
-                        open.text === undefined ? <Loading label="Opening" /> : open.text === null ? <p className="note">This file can’t be shown here. Use “Show in folder” to get it.</p> : <FileText name={open.file.name} text={open.text} />
+                        isPicture(open.file.name) ? <Picture workspaceId={workspaceId} path={open.file.path} isWhole fallback={<p className="note">This picture can’t be shown here. Use “Show in folder” to get it.</p>} /> : open.text === undefined ? <Loading label="Opening" /> : open.text === null ? <p className="note">This file can’t be shown here. Use “Show in folder” to get it.</p> : <FileText name={open.file.name} text={open.text} />
                     ) : (
                         <>
                             {!files && <Loading label="Loading files" />}

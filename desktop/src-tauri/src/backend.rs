@@ -30,6 +30,24 @@ const MAX_ROWS: usize = 300;
 const EVENTS_PAGE: u32 = 2000;
 /// Longest file shown in the page.
 const MAX_PREVIEW: usize = 400_000;
+const MAX_PICTURE: usize = 15 << 20;
+
+fn picture_kind(bytes: &[u8]) -> Option<&'static str> {
+    match bytes {
+        [0x89, b'P', b'N', b'G', ..] => Some("image/png"),
+        [0xff, 0xd8, 0xff, ..] => Some("image/jpeg"),
+        [b'G', b'I', b'F', b'8', ..] => Some("image/gif"),
+        [b'R', b'I', b'F', b'F', _, _, _, _, b'W', b'E', b'B', b'P', ..] => Some("image/webp"),
+        _ => None,
+    }
+}
+
+/// The path of the file with this name in a list of files; one in the top folder first.
+fn newest_named(list: &Value, name: &str) -> Option<String> {
+    let files = list.as_array()?.iter().filter(|f| f["isFolder"] != true && f["name"] == name);
+    let best = files.max_by_key(|f| (f["path"] == name, f["lastModified"].as_str().unwrap_or("").to_string()))?;
+    best["path"].as_str().map(String::from)
+}
 /// Where files added in the app go.
 const UPLOADS: &str = "uploads";
 
@@ -421,6 +439,26 @@ impl Backend {
         bytes.ok_or_else(|| "This file is gone.".into())
     }
 
+    /// Where a file is that is only known by its name: the server announces some
+    /// that way. The newest, when folders have one each.
+    async fn place_of(&self, workspace_id: &str, path: &str) -> Res<String> {
+        if path.contains('/') {
+            return Ok(path.to_string());
+        }
+        let query: String = url::form_urlencoded::Serializer::new(String::new()).append_pair("recursive", "true").append_pair("search", path).finish();
+        let list = self.api()?.cli_json("GET", &format!("/cli/workspaces/{}/files/?{query}", uuid(workspace_id)?), None).await.map_err(text)?;
+        Ok(newest_named(&list, path).unwrap_or_else(|| path.to_string()))
+    }
+
+    /// A picture as the page can show it, or None when it isn't one. What it is
+    /// is told by its first bytes, never its name; SVG is not among them.
+    pub async fn read_picture(&self, workspace_id: &str, path: &str) -> Res<Option<String>> {
+        use base64::Engine;
+        let bytes = self.file(workspace_id, &self.place_of(workspace_id, path).await?).await?;
+        let Some(kind) = picture_kind(&bytes).filter(|_| bytes.len() <= MAX_PICTURE) else { return Ok(None) };
+        Ok(Some(format!("data:{kind};base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes))))
+    }
+
     /// A file's text, or None when it isn't text or is too long to read here.
     pub async fn read_file(&self, workspace_id: &str, path: &str) -> Res<Option<String>> {
         let bytes = self.file(workspace_id, path).await?;
@@ -432,6 +470,7 @@ impl Backend {
 
     /// Put a file in the workspace's folder here, and say where.
     pub async fn save_file(&self, workspace_id: &str, path: &str) -> Res<PathBuf> {
+        let path = &self.place_of(workspace_id, path).await?;
         let dest = inside(&workspace_folder(workspace_id)?, path)?;
         // What a command here is writing is newer than what the server has.
         if dest.exists() && jobs::list().iter().any(|j| j.running()) {
@@ -780,6 +819,17 @@ mod tests {
             assert!(inside(&root, "out/x").is_err());
         }
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_name_finds_its_file() {
+        let f = |path: &str, at: &str| json!({"name": path.rsplit('/').next(), "path": path, "isFolder": false, "lastModified": at});
+        let list = json!([f("old/a.png", "2026-01-01"), f("screenshots/a.png", "2026-02-01"), f("x/ba.png", "2026-03-01"), {"name": "a.png", "path": "a.png/", "isFolder": true}]);
+        assert_eq!(newest_named(&list, "a.png").unwrap(), "screenshots/a.png");
+        assert_eq!(newest_named(&list, "c.png"), None);
+        assert_eq!(newest_named(&json!([f("a.png", "2025-01-01"), f("b/a.png", "2026-01-01")]), "a.png").unwrap(), "a.png");
+        assert_eq!(picture_kind(b"\x89PNG\r\n"), Some("image/png"));
+        assert_eq!(picture_kind(b"<svg onload=x>"), None);
     }
 
     #[test]

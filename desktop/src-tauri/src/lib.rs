@@ -277,6 +277,12 @@ async fn read_file(app: App<'_>, workspace_id: String, path: String) -> Res<Opti
     app.read_file(&workspace_id, &path).await
 }
 
+/// A picture as a data URL; None when it isn't one that can be shown.
+#[tauri::command]
+async fn read_picture(app: App<'_>, workspace_id: String, path: String) -> Res<Option<String>> {
+    app.read_picture(&workspace_id, &path).await
+}
+
 /// Shows the file in the Finder. Never opens it: an agent, or a target, made it.
 #[tauri::command]
 async fn reveal_file(app: App<'_>, handle: AppHandle, workspace_id: String, path: String) -> Res<()> {
@@ -776,6 +782,7 @@ pub fn run() {
             stop_all,
             files,
             read_file,
+            read_picture,
             reveal_file,
             upload,
             list_browsers,

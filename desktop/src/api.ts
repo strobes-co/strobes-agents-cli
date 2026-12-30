@@ -406,6 +406,8 @@ export const api = {
     /** What the ids name; those that name nothing are left out. */
     evidence: (workspaceId: string, refs: string[]) => invoke<{ evidence: Record<string, Evidence> }>('evidence', { workspaceId, refs }),
     files: (workspaceId: string, folder: string) => invoke<FileEntry[]>('files', { workspaceId, folder }),
+    /** As a data URL; null when it isn't a picture that can be shown. */
+    readPicture: (workspaceId: string, path: string) => invoke<string | null>('read_picture', { workspaceId, path }),
     readFile: (workspaceId: string, path: string) => invoke<string | null>('read_file', { workspaceId, path }),
     revealFile: (workspaceId: string, path: string) => invoke<void>('reveal_file', { workspaceId, path }),
     /** Without a folder, where agents look for what a message mentions. */

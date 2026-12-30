@@ -148,6 +148,25 @@ export function asCurl(e: Exchange): string {
     return parts.join(' \\\n  ');
 }
 
+/** Room for a session's headers, not for an upload. */
+const MOST_ASKED = 6000;
+
+/** A message to an agent about one request. Everything it needs is in it: an agent
+ *  in the cloud doesn't have this computer's history. */
+export function askAbout(e: Exchange, what: 'pentest' | 'explain' | 'task'): string {
+    const curl = asCurl(e);
+    const request = curl.length > MOST_ASKED ? `${curl.slice(0, MOST_ASKED)}\n# (cut)` : curl;
+    // A fence longer than any in it, so the request can't end it.
+    const fence = '`'.repeat(Math.max(3, ...(request.match(/`+/g) ?? []).map((t) => t.length + 1)));
+    const facts = `${e.method} ${e.host}${e.path.split('?')[0]}, ${e.status ? `which answered ${e.status}` : 'which got no answer'}`;
+    const block = `${fence}bash\n${request}\n${fence}`;
+    switch (what) {
+        case 'pentest': return `Pentest this endpoint: ${facts}. Stay on it and its parameters. Check access control, authentication, injection and input handling, and record each verified issue as a finding with evidence.\n\n${block}`;
+        case 'explain': return `Explain this request: ${facts}. Say what it does, what its parameters and tokens are for, and what looks worth testing. Don't send anything yet.\n\n${block}`;
+        default: return `About this request: ${facts}.\n\n${block}\n\n`;
+    }
+}
+
 /** JSON on more than one line, when it is JSON. */
 export function pretty(body: string): { text: string; language?: string } {
     const said = body.trim();
