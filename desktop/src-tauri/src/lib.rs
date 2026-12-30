@@ -795,6 +795,7 @@ fn show(app: &AppHandle) {
 
 pub fn run() {
     backend::prepare_process();
+    strobes_core::config::keep_private();
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _, _| show(app)))
         .plugin(tauri_plugin_opener::init())

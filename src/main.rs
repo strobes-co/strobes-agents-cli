@@ -1149,6 +1149,7 @@ async fn with_model(mut args: Vec<String>, cfg: &Config) -> Result<Vec<String>> 
 
 async fn run() -> Result<()> {
     end_with_its_reader();
+    config::keep_private();
     let mut cfg = Config::load();
     let cli = Cli::parse_from(subcommand_first(with_model(std::env::args().collect(), &cfg).await?));
     // Select the tenant for this run without mutating the stored default.

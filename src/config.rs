@@ -247,6 +247,25 @@ pub fn config_dir() -> PathBuf {
     base.join("strobes-ai")
 }
 
+/// Closes the folder to the computer's other accounts: it has browsers' sign-ins,
+/// recorded requests with their sessions, and files of workspaces, written by many
+/// programs that don't all think of it. Called once, as a program starts.
+pub fn keep_private() {
+    keep_private_in(&config_dir());
+}
+
+fn keep_private_in(_dir: &std::path::Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::create_dir_all(_dir);
+        let Ok(now) = std::fs::metadata(_dir).map(|m| m.permissions().mode()) else { return };
+        if now & 0o077 != 0 {
+            let _ = std::fs::set_permissions(_dir, std::fs::Permissions::from_mode(now & 0o700));
+        }
+    }
+}
+
 fn config_path() -> PathBuf {
     config_dir().join("config.json")
 }
@@ -502,6 +521,22 @@ pub(crate) mod save_permissions_tests {
 
         result.expect("save should succeed");
         assert_eq!(mode.expect("config.json should exist"), 0o600);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn others_on_the_computer_do_not_get_in() {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        let tmp = std::env::temp_dir().join(format!("strobes-cli-private-{}", std::process::id()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755)).unwrap();
+        super::keep_private_in(&tmp);
+        assert_eq!(mode(&tmp), 0o700);
+        // Made when it isn't there yet.
+        super::keep_private_in(&tmp.join("new"));
+        assert_eq!(mode(&tmp.join("new")), 0o700);
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     /// Saving and reading at once: nobody ever sees half a file, no change is
