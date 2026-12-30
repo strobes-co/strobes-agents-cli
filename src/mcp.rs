@@ -210,7 +210,7 @@ fn edit_file(file: &std::path::Path, change: impl FnOnce(&mut serde_json::Map<St
 }
 
 /// Whole or not at all, and readable by this user only.
-pub(crate) fn write_private(file: &std::path::Path, text: &str) -> Result<()> {
+pub fn write_private(file: &std::path::Path, text: &str) -> Result<()> {
     if let Some(dir) = file.parent() {
         std::fs::create_dir_all(dir)?;
     }

@@ -19,7 +19,7 @@ use crate::session::{self, ProfileInfo};
 
 pub type Res<T> = Result<T, String>;
 
-fn text(e: impl std::fmt::Display) -> String {
+pub(crate) fn text(e: impl std::fmt::Display) -> String {
     format!("{e:#}")
 }
 
@@ -222,8 +222,13 @@ impl Backend {
         self.active.read().unwrap_or_else(|e| e.into_inner()).profile.clone()
     }
 
-    fn api(&self) -> Res<Arc<ApiClient>> {
+    pub(crate) fn api(&self) -> Res<Arc<ApiClient>> {
         self.active.read().unwrap_or_else(|e| e.into_inner()).api.clone().ok_or_else(|| "Sign in first.".into())
+    }
+
+    /// None while signed out.
+    pub fn client(&self) -> Option<Arc<ApiClient>> {
+        self.api().ok()
     }
 
     fn switch(&self, name: &str) -> SessionInfo {
@@ -363,6 +368,18 @@ impl Backend {
             _ => return Err(format!("There is no list named {what}.")),
         };
         let mut list = self.api()?.cli_json("GET", &path, None).await.map_err(text)?;
+        if let ("findings", Value::Array(all)) = (what, &mut list) {
+            // Page after page, up to more than anyone goes through by hand.
+            while all.len() % 1000 == 0 && !all.is_empty() && all.len() < 10_000 {
+                let more = self.api()?.cli_json("GET", &format!("{path}&offset={}", all.len()), None).await.map_err(text)?;
+                let Value::Array(more) = more else { break };
+                // An older server starts from the beginning again.
+                if more.is_empty() || more[0]["id"] == all[0]["id"] {
+                    break;
+                }
+                all.extend(more);
+            }
+        }
         if what == "models" {
             strobes_core::api::name_models(&mut list);
         }
@@ -424,12 +441,21 @@ impl Backend {
         Ok(dest)
     }
 
-    /// Add a file for the agent to read. Returns its path in the workspace;
-    /// never replaces one that is there.
-    pub async fn upload(&self, workspace_id: &str, name: &str, bytes: Vec<u8>) -> Res<String> {
+    pub async fn slash_commands(&self) -> Res<Vec<Value>> {
+        let all = self.api()?.list_slash_commands().await.map_err(text)?;
+        Ok(all.iter().map(|c| json!({"name": c.name, "description": c.description, "argument_hint": c.argument_hint, "source": c.source})).collect())
+    }
+
+    /// Add a file for the agent to read, or to `folder` of the workspace. Returns
+    /// its path there; never replaces one that is there.
+    pub async fn upload(&self, workspace_id: &str, name: &str, bytes: Vec<u8>, folder: Option<&str>) -> Res<String> {
+        let folder = folder.unwrap_or(UPLOADS).trim_matches('/');
+        if folder.split('/').any(|part| part == ".." || part == ".") {
+            return Err("This folder can't be used.".into());
+        }
         let name = std::path::Path::new(name).file_name().and_then(|n| n.to_str()).ok_or("This file has no name.")?;
         let _one = self.uploading.lock().await;
-        let name = match self.files(workspace_id, UPLOADS).await {
+        let name = match self.files(workspace_id, folder).await {
             Ok(there) => {
                 let taken: Vec<&str> = there.as_array().into_iter().flatten().filter_map(|f| f["name"].as_str()).collect();
                 free_name(name, &taken)
@@ -437,7 +463,7 @@ impl Backend {
             // Not knowing what is there: a name nothing has.
             Err(_) => format!("{}-{name}", &uuid::Uuid::new_v4().simple().to_string()[..8]),
         };
-        let path = format!("{UPLOADS}/{name}");
+        let path = if folder.is_empty() { name } else { format!("{folder}/{name}") };
         self.api()?.upload_workspace_file(&uuid(workspace_id)?, &path, bytes).await.map_err(text)?;
         wsync::forget_lists(&uuid(workspace_id)?);
         Ok(path)
@@ -490,7 +516,7 @@ impl Backend {
         self.chats.attach(target).await.map_err(|e| format!("Couldn't connect to the task: {e:#}"))
     }
 
-    async fn graphql(&self, query: &str, variables: Value) -> Res<Value> {
+    pub(crate) async fn graphql(&self, query: &str, variables: Value) -> Res<Value> {
         let mut said = self.api()?.graphql(query, variables).await.map_err(text)?;
         if let Some(why) = said["errors"][0]["message"].as_str() {
             return Err(why.to_string());
@@ -504,7 +530,7 @@ impl Backend {
         let workspace = uuid(workspace_id)?;
         let mut all = Vec::new();
         // More than this is nothing to page through by hand.
-        for page in 1..=10 {
+        for page in 1..=25 {
             let mut got = self.graphql(QUERY, json!({"w": workspace, "p": page})).await?;
             let Value::Array(rows) = got["workspaceAssets"].take() else { break };
             let count = rows.len();

@@ -1,13 +1,23 @@
+import { Settings as Gear } from '@carbon/icons-react';
 import { AnimatePresence, motion, MotionConfig } from 'motion/react';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { api, EXPIRED, Failure, onChat, type Asset, type Finding, type Run, type Session, type Thread, type Workspace } from '../api';
 import Assets from './assets';
 import Boundary from './boundary';
+import { useAndroid } from './android';
 import { useBrowsers } from './browser';
 import { EvidenceProvider } from './evidence';
 import Findings from './findings';
 import Home from './home';
-import { Button, Confirm } from './kit';
+import { isOrganizations, LIBRARY, type LibraryPage } from './library';
+import AttackPaths from './library/attack-paths';
+import Learnings from './library/learnings';
+import Skills from './library/skills';
+import Tables from './library/tables';
+import Traffic from './library/traffic';
+import Workflows from './library/workflows';
+import WorkspaceSettings from './library/workspace-settings';
+import { Button, Confirm, IconButton } from './kit';
 import { page as pageMotion, slide } from './motion';
 import Palette from './palette';
 import { Panel, Rail, VIEWS, type PanelView } from './panels';
@@ -15,6 +25,7 @@ import Settings from './settings';
 import Setup, { needsSetup, setupSeen } from './setup';
 import Sidebar from './sidebar';
 import SignIn from './sign-in';
+import { Tabs } from './tabs';
 import TaskPage from './task-page';
 import { ToastProvider, useToasts } from './toasts';
 import { Loading } from './turns';
@@ -22,7 +33,7 @@ import { withSuggestion } from '../model/tasks';
 import { forgetTranscripts } from './use-transcript';
 import { useAttached, useJobs, useWorkspace } from './use-workspace';
 
-type Page = { kind: 'home' } | { kind: 'findings'; id: number | null } | { kind: 'assets'; id: number | null } | { kind: 'task'; id: string };
+type Page = { kind: 'home' | LibraryPage } | { kind: 'findings'; id: number | null } | { kind: 'assets'; id: number | null } | { kind: 'task'; id: string };
 
 type Draft = string | ((now: string) => string);
 
@@ -78,6 +89,8 @@ function useActivity() {
 
 interface WorkspaceViewProps {
     workspace: Workspace;
+    /** Its name may have changed. */
+    onRenamed: () => void;
     page: Page;
     draft: string;
     view: PanelView | null;
@@ -91,13 +104,15 @@ interface WorkspaceViewProps {
 }
 
 /** Keyed by workspace, so nothing of one shows in the next. */
-const WorkspaceView: React.FC<WorkspaceViewProps> = ({ workspace, page, draft, view, onDraft, onPage, onView, onFindings, onAssets, onSettings, hasBrowserWindow }) => {
+const WorkspaceView: React.FC<WorkspaceViewProps> = ({ workspace, onRenamed, page, draft, view, onDraft, onPage, onView, onFindings, onAssets, onSettings, hasBrowserWindow }) => {
     const data = useWorkspace(workspace.id);
     const attached = useAttached();
     const jobs = useJobs();
     const { browsers, reload } = useBrowsers(workspace.id);
+    const { android, reload: reloadAndroid } = useAndroid();
     const isOver = useNarrow();
     const [isFull, setIsFull] = useState(false);
+    const [hasSettings, setHasSettings] = useState(false);
     const open = (id: string) => {
         onPage({ kind: 'task', id });
         setIsFull(false);
@@ -118,6 +133,14 @@ const WorkspaceView: React.FC<WorkspaceViewProps> = ({ workspace, page, draft, v
         known.current = names;
         if (isNew && !isOver) onView('browser');
     }, [browsers, isOver, onView]);
+    // An agent started the phone.
+    const phone = useRef<string | null>(null);
+    const phoneState = android?.state;
+    useEffect(() => {
+        if (!phoneState) return;
+        if (phone.current === 'off' && phoneState === 'starting' && !isOver) onView('android');
+        phone.current = phoneState;
+    }, [phoneState, isOver, onView]);
     const toFinding = useCallback((id: number) => onPage({ kind: 'findings', id }), [onPage]);
     useEffect(() => onFindings(data.findings), [data.findings, onFindings]);
     useEffect(() => onAssets(data.assets ?? []), [data.assets, onAssets]);
@@ -130,13 +153,33 @@ const WorkspaceView: React.FC<WorkspaceViewProps> = ({ workspace, page, draft, v
         <EvidenceProvider workspaceId={workspace.id}>
             <motion.section className="main" aria-label={workspace.name} inert={showsFull} initial={false} animate={{ opacity: showsFull ? 0 : 1, flexGrow: showsFull ? 0 : 1 }} transition={slide}>
                 <AnimatePresence mode="wait" initial={false}>
-                    <motion.div key={page.kind === 'task' ? page.id : page.kind} className="page" variants={pageMotion} initial="hidden" animate="shown" exit="gone">
+                    <motion.div key={page.kind === 'task' ? page.id : isOrganizations(page.kind) ? page.kind : 'workspace'} className="page" variants={pageMotion} initial="hidden" animate="shown" exit="gone">
                         <Boundary of={page.kind === 'task' ? page.id : page.kind}>
                         {page.kind === 'task' ? (
                             <TaskPage workspaceId={workspace.id} threadId={page.id} data={data} isAttached={attached.includes(page.id)} onOpen={open} onFinding={toFinding} />
                         ) : (
                             <>
-                                <header className="head" data-tauri-drag-region><h1 title={workspace.name}>{page.kind === 'home' ? workspace.name : page.kind === 'assets' ? 'Assets' : 'Findings'}</h1></header>
+                                <header className="head" data-tauri-drag-region>
+                                    <h1 title={workspace.name}>{isOrganizations(page.kind) ? LIBRARY[page.kind as LibraryPage].label : workspace.name}</h1>
+                                    <span className="gap" />
+                                    {!isOrganizations(page.kind) && <IconButton label="Workspace settings" side="bottom" onClick={() => setHasSettings(true)}><Gear size={16} /></IconButton>}
+                                </header>
+                                {!isOrganizations(page.kind) && (
+                                    <Tabs
+                                        label="Workspace"
+                                        shown={page.kind}
+                                        tabs={[
+                                            { id: 'home', label: 'Overview' },
+                                            { id: 'findings', label: 'Findings', count: data.findings.length },
+                                            { id: 'assets', label: 'Assets', count: data.assets?.length },
+                                            { id: 'paths', label: LIBRARY.paths.label },
+                                            { id: 'traffic', label: LIBRARY.traffic.label },
+                                            { id: 'tables', label: LIBRARY.tables.label },
+                                            { id: 'learnings', label: LIBRARY.learnings.label },
+                                        ]}
+                                        onPick={(id) => onPage(id === 'findings' || id === 'assets' ? { kind: id, id: null } : { kind: id } as Page)}
+                                    />
+                                )}
                                 {page.kind === 'findings' ? (
                                     <Findings workspaceId={workspace.id} findings={data.findings} loaded={data.findingsLoaded} selected={page.id} onSelect={(id) => onPage({ kind: 'findings', id })} onAsset={toAsset} />
                                 ) : page.kind === 'assets' ? (
@@ -149,7 +192,13 @@ const WorkspaceView: React.FC<WorkspaceViewProps> = ({ workspace, page, draft, v
                                         onFinding={toFinding}
                                         onTest={(text) => { onDraft((now) => withSuggestion(now, text)); onPage({ kind: 'home' }); }}
                                     />
-                                ) : (
+                                ) : page.kind === 'traffic' ? <Traffic workspaceId={workspace.id} />
+                                    : page.kind === 'tables' ? <Tables workspaceId={workspace.id} />
+                                    : page.kind === 'paths' ? <AttackPaths workspaceId={workspace.id} onFinding={toFinding} />
+                                    : page.kind === 'learnings' ? <Learnings workspaceId={workspace.id} />
+                                    : page.kind === 'skills' ? <Skills workspaceId={workspace.id} />
+                                    : page.kind === 'workflows' ? <Workflows workspaceId={workspace.id} onRan={() => { data.refresh(); if (!isOver) onView('workflow'); }} />
+                                    : (
                                     <Home workspaceId={workspace.id} data={data} text={draft} onText={onDraft} onOpen={open} onFindings={(f) => onPage({ kind: 'findings', id: f?.id ?? null })} />
                                 )}
                             </>
@@ -165,17 +214,21 @@ const WorkspaceView: React.FC<WorkspaceViewProps> = ({ workspace, page, draft, v
                 attached={attached}
                 activeThreadId={page.kind === 'task' ? page.id : null}
                 onOpen={open}
+                onWorkflows={() => { onPage({ kind: 'workflows' }); setIsFull(false); if (isOver) onView(null); }}
                 onFindings={() => onPage({ kind: 'findings', id: null })}
                 browsers={browsers}
                 hasBrowserWindow={hasBrowserWindow}
                 onReloadBrowsers={reload}
+                android={android}
+                onReloadAndroid={reloadAndroid}
                 view={view}
                 isFull={showsFull}
                 isOver={isOver}
                 onFull={setIsFull}
                 onClose={() => { setIsFull(false); onView(null); }}
             />
-            <Rail view={view} data={data} jobs={jobs} hasBrowser={!!browsers?.length} onView={onView} onSettings={onSettings} />
+            <Rail view={view} data={data} jobs={jobs} hasBrowser={!!browsers?.length} hasAndroid={android?.state === 'on'} onView={onView} onSettings={onSettings} />
+            <WorkspaceSettings workspaceId={workspace.id} open={hasSettings} onClose={() => setHasSettings(false)} onSaved={() => { setHasSettings(false); onRenamed(); }} />
         </EvidenceProvider>
     );
 };
@@ -303,9 +356,7 @@ const Main: React.FC<{ session: Session; onSession: (s: Session) => void; onAddP
                 selected={selected}
                 page={page.kind}
                 activeThreadId={page.kind === 'task' ? page.id : null}
-                findingCount={findings.length}
-                assetCount={assets.length}
-                onPage={(p) => setPage(p === 'home' ? { kind: 'home' } : { kind: p, id: null })}
+                onPage={(p) => setPage(p === 'findings' || p === 'assets' ? { kind: p, id: null } : { kind: p })}
                 onSelect={go}
                 onTask={openTask}
                 onNewTask={newTask}
@@ -318,6 +369,7 @@ const Main: React.FC<{ session: Session; onSession: (s: Session) => void; onAddP
                 <WorkspaceView
                     key={workspace.id}
                     workspace={workspace}
+                    onRenamed={() => void load()}
                     page={page}
                     draft={drafts[workspace.id] ?? ''}
                     view={view}

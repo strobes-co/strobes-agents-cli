@@ -1,9 +1,11 @@
 /** The app's commands (src-tauri/src/lib.rs), typed. The page has no other way out. */
 
-import { Channel, invoke as call } from '@tauri-apps/api/core';
+import { Channel, invoke as call, type InvokeArgs, type InvokeOptions } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { explain, type Trouble } from './model/errors';
 import type { Evidence } from './model/evidence';
+import type { WorkflowSpec } from './model/library';
+import type { TableRow } from './model/traffic';
 
 /** Said when the server no longer takes the sign-in, whatever was asked. */
 export const EXPIRED = 'strobes:expired';
@@ -14,9 +16,9 @@ export class Failure extends Error {
     }
 }
 
-async function invoke<T>(command: string, args?: Record<string, unknown>): Promise<T> {
+async function invoke<T>(command: string, args?: InvokeArgs, options?: InvokeOptions): Promise<T> {
     try {
-        return await call<T>(command, args);
+        return await call<T>(command, args, options);
     } catch (e) {
         if (typeof e !== 'string') throw e;
         const { kind, text } = explain(e);
@@ -175,6 +177,141 @@ export type BrowserInput =
     | { kind: 'go'; url: string }
     | { kind: 'back' | 'forward' | 'reload' };
 
+export interface TableInfo {
+    id: string;
+    name: string;
+    description: string | null;
+    columns: Record<string, { type?: string }> | null;
+    rowCount: number;
+    updatedAt: string | null;
+}
+
+/** Which workspace it records for. */
+export interface ProxyStatus {
+    workspaceId: string;
+    address: string;
+    /** Other devices on the network can use it. */
+    isShared: boolean;
+}
+
+export interface Learning {
+    id: string;
+    title: string;
+    content: string;
+    learning_type: string | null;
+    category: string | null;
+    tags: string[];
+    source: string | null;
+    is_pinned: boolean | null;
+    created: string | null;
+}
+
+export interface PathHop {
+    node_id: string;
+    role: string;
+    label: string;
+    note: string;
+    edge_label: string;
+    is_crown_jewel: boolean;
+    description: string;
+    finding_id: number | null;
+    asset_id: number | null;
+}
+
+export interface AttackPath {
+    id: string;
+    name: string;
+    description: string;
+    justification: string;
+    severity: string;
+    status: string;
+    risk_score: number | null;
+    techniques: string[];
+    created_at: string | null;
+    chain: PathHop[];
+}
+
+export interface Artifact {
+    threadId: string;
+    task: string;
+    path: string;
+    name: string;
+    size: number | null;
+    modified: string | null;
+    kind: string;
+}
+
+export interface Skill {
+    id: string | null;
+    slug: string;
+    name: string;
+    description: string;
+    source: 'system' | 'org';
+    status: string;
+    version: number | null;
+    enabled_in_workspace?: boolean | null;
+}
+
+export interface SkillDetail extends Skill {
+    instructions: string;
+    /** Its whole SKILL.md; not from older servers, and never of Strobes' own. */
+    content?: string;
+    files: { path: string; size: number | null }[];
+    updated_at: string | null;
+}
+
+export interface Template {
+    slug: string;
+    name: string;
+    description: string;
+    version: string;
+    phaseCount: number;
+    requiredVariables: string[];
+    phases: { key: string; name: string; order: number; taskCount: number }[];
+}
+
+export interface WorkspaceSettings {
+    name: string;
+    description: string;
+    scope: string;
+    custom_instructions: string;
+    supervisor_mode: 'user' | 'auto';
+    tags: string[];
+    default_model_id: number | null;
+    default_reasoning_effort: string | null;
+    can_edit: boolean;
+}
+
+export interface AiSettings {
+    budget: { default_workspace_credits: number | null; default_task_credits: number | null; hard_stop_workspace: boolean; hard_stop_task: boolean };
+    models: { default_model_id: number | null; sub_agent_model_id: number | null; default_reasoning_effort: string | null; sub_agent_reasoning_effort: string | null };
+}
+
+export interface SlashCommand {
+    name: string;
+    description: string;
+    argument_hint: string;
+    source: string;
+}
+
+export type AndroidStatus = { error: string } & (
+    | { state: 'unsupported'; why: string; help: string }
+    | { state: 'missing'; size: number }
+    | { state: 'getting'; done: number; total: number }
+    | { state: 'off' }
+    | { state: 'starting'; seconds: number; isFirst: boolean }
+    | { state: 'on'; port: number; agents: { state: 'connecting' } | { state: 'ready'; deviceId: string } | { state: 'failed'; why: string } }
+);
+
+/** `x` and `y` from 0 to 1. */
+export type AndroidInput =
+    | { kind: 'touch'; phase: 'down' | 'move' | 'up'; x: number; y: number }
+    | { kind: 'key'; down: boolean; code: string }
+    | { kind: 'text'; text: string }
+    | { kind: 'paste' | 'back' | 'home' | 'recents' };
+
+export type AndroidView = { kind: 'frame'; data: string; width: number; height: number } | { kind: 'closed' };
+
 export interface McpServer {
     name: string;
     runs: string;
@@ -236,6 +373,8 @@ export interface RunOptions {
     effort: string | null;
 }
 
+/** See src-tauri/src/library.rs. */
+const ask = <T>(what: string, more: Record<string, unknown> = {}) => invoke<T>('library', { ask: { what, ...more } });
 const list = <T>(what: string, workspaceId?: string) => invoke<T>('list', { what, workspaceId });
 
 export const api = {
@@ -269,7 +408,8 @@ export const api = {
     files: (workspaceId: string, folder: string) => invoke<FileEntry[]>('files', { workspaceId, folder }),
     readFile: (workspaceId: string, path: string) => invoke<string | null>('read_file', { workspaceId, path }),
     revealFile: (workspaceId: string, path: string) => invoke<void>('reveal_file', { workspaceId, path }),
-    upload: (workspaceId: string, name: string, data: string) => invoke<string>('upload', { workspaceId, name, data }),
+    /** Without a folder, where agents look for what a message mentions. */
+    upload: (workspaceId: string, name: string, data: string, folder?: string) => invoke<string>('upload', { workspaceId, name, data, folder }),
     browsers: (workspaceId: string) => invoke<BrowserInfo[]>('list_browsers', { workspaceId }),
     /** Shows a browser until the returned function is called. */
     browserWatch: (id: string, workspaceId: string, name: string, onView: (view: BrowserView) => void) => {
@@ -284,6 +424,65 @@ export const api = {
     browserOpen: (workspaceId: string, name: string) => invoke<string>('browser_open', { workspaceId, name }),
     browserSaved: (workspaceId: string) => invoke<string[]>('browser_saved', { workspaceId }),
     browserClose: (workspaceId: string, name: string) => invoke<void>('browser_close', { workspaceId, name }),
+
+    tables: (workspaceId: string) => ask<TableInfo[]>('tables', { workspaceId }),
+    rows: (workspaceId: string, tableId: string, offset: number, limit: number) => ask<{ rowCount: number; rows: TableRow[] } | null>('rows', { workspaceId, tableId, offset, limit }),
+    /** Saves it in Downloads; gives its path. */
+    saveTable: (workspaceId: string, tableId: string, name: string, format: 'csv' | 'json') => ask<string>('saveTable', { workspaceId, tableId, name, format }),
+    /** The history kept on this computer: the newest before a place in it, or what came after one. */
+    localRows: (workspaceId: string, before: number | null, after: number | null) => invoke<{ rows: TableRow[]; start: number; end: number }>('history_page', { workspaceId, before, after }),
+    proxyStatus: () => invoke<ProxyStatus | null>('proxy_status'),
+    proxyStart: (workspaceId: string, isShared: boolean) => invoke<ProxyStatus>('proxy_start', { workspaceId, isShared }),
+    proxyStop: () => invoke<void>('proxy_stop'),
+    proxyCertificate: () => invoke<string>('proxy_certificate'),
+    learnings: (workspaceId: string, query: string) => ask<Learning[]>('learnings', { workspaceId, query }),
+    addLearning: (workspaceId: string, title: string, content: string) => ask<Learning>('addLearning', { workspaceId, title, content }),
+    deleteLearning: (workspaceId: string, id: string) => ask<unknown>('deleteLearning', { workspaceId, id }),
+    attackPaths: (workspaceId: string) => ask<{ paths: AttackPath[]; total: number }>('attackPaths', { workspaceId }),
+    artifacts: (workspaceId: string) => ask<Artifact[]>('artifacts', { workspaceId }),
+    /** null when it isn't text. */
+    readArtifact: (threadId: string, path: string) => ask<string | null>('readArtifact', { threadId, path }),
+    saveArtifact: (threadId: string, path: string) => ask<string>('saveArtifact', { threadId, path }),
+    showDownload: (path: string) => invoke<void>('show_download', { path }),
+    skills: (workspaceId: string | null) => ask<Skill[]>('skills', { workspaceId }),
+    skill: (slug: string) => ask<SkillDetail>('skill', { slug }),
+    checkSkill: (content: string) => ask<{ is_valid: boolean; errors: string[]; warnings: string[] }>('checkSkill', { content }),
+    createSkill: (slug: string, content: string) => ask<unknown>('createSkill', { slug, content }),
+    updateSkill: (slug: string, content: string) => ask<unknown>('updateSkill', { slug, content }),
+    deleteSkill: (slug: string) => ask<unknown>('deleteSkill', { slug }),
+    enableSkill: (workspaceId: string, slug: string, on: boolean) => ask<unknown>('enableSkill', { workspaceId, slug, on }),
+    slashCommands: () => invoke<SlashCommand[]>('slash_commands'),
+    templates: () => ask<Template[]>('templates'),
+    template: (slug: string) => ask<WorkflowSpec>('template', { slug }),
+    saveTemplate: (spec: WorkflowSpec, overwrite: string | null) => ask<string>('saveTemplate', { spec, overwrite }),
+    deleteTemplate: (slug: string) => ask<unknown>('deleteTemplate', { slug }),
+    runTemplate: (workspaceId: string, slug: string, variables: Record<string, string>) => ask<unknown>('runTemplate', { workspaceId, slug, variables }),
+    agents: () => ask<{ id: string; name: string; description: string }[]>('agents'),
+    workspaceSettings: (workspaceId: string) => ask<WorkspaceSettings>('workspaceSettings', { workspaceId }),
+    changeWorkspace: (workspaceId: string, changes: Partial<WorkspaceSettings>) => ask<WorkspaceSettings>('changeWorkspace', { workspaceId, changes }),
+    aiSettings: () => ask<AiSettings>('aiSettings'),
+    changeAi: (changes: { budget?: Partial<AiSettings['budget']>; models?: Partial<AiSettings['models']> }) => ask<AiSettings>('changeAi', { changes }),
+
+    androidStatus: () => invoke<AndroidStatus>('android_status'),
+    /** Downloads it and starts it. */
+    androidGet: () => invoke<void>('android_get'),
+    androidStart: () => invoke<void>('android_start'),
+    androidCancel: () => invoke<void>('android_cancel').catch(() => undefined),
+    androidStop: () => invoke<void>('android_stop'),
+    androidReset: () => invoke<void>('android_reset'),
+    androidRemove: () => invoke<void>('android_remove'),
+    /** Tries again to let agents use it. */
+    androidConnect: () => invoke<void>('android_connect'),
+    androidWatch: (id: string, onView: (view: AndroidView) => void) => {
+        const channel = new Channel<AndroidView>();
+        channel.onmessage = onView;
+        const started = invoke<void>('android_watch', { id, onView: channel });
+        return { started, stop: () => void started.catch(() => undefined).then(() => invoke<void>('android_unwatch', { id })).catch(() => undefined) };
+    },
+    androidInput: (input: AndroidInput) => invoke<void>('android_input', { input }).catch(() => undefined),
+    /** Asks for a file; false when none was chosen. */
+    androidInstall: () => invoke<boolean>('android_install'),
+    androidInstallDropped: (kind: string, bytes: ArrayBuffer) => invoke<void>('android_install_dropped', bytes, { headers: { kind } }),
 
     threadEvents: (threadId: string, afterSeq: number) =>
         invoke<SavedEvent[]>('thread_events', { threadId, afterSeq }),

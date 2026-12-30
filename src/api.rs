@@ -143,6 +143,9 @@ pub struct SlashCmd {
     pub description: String,
     #[serde(default)]
     pub argument_hint: String,
+    /// "skill", or one of the server's own.
+    #[serde(default)]
+    pub source: String,
 }
 
 /// Built-in model IDs from the backend's `llm_model_choices` constant.
@@ -269,7 +272,7 @@ pub fn why(e: &dyn std::error::Error) -> String {
 
 #[derive(Clone)]
 pub struct ApiClient {
-    profile: Profile,
+    pub profile: Profile,
     http: reqwest::Client,
 }
 

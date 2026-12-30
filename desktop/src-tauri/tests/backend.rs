@@ -527,7 +527,7 @@ async fn files_of_one_name_are_all_kept() {
     let (server, base) = Server::default().start().await;
     let (app, _) = backend(&base);
     let ws = id();
-    let (a, b, c) = tokio::join!(app.upload(&ws, "image.png", vec![1]), app.upload(&ws, "image.png", vec![2]), app.upload(&ws, "image.png", vec![3]));
+    let (a, b, c) = tokio::join!(app.upload(&ws, "image.png", vec![1], None), app.upload(&ws, "image.png", vec![2], None), app.upload(&ws, "image.png", vec![3], None));
     let mut paths = [a.unwrap(), b.unwrap(), c.unwrap()];
     paths.sort();
     assert_eq!(paths, ["uploads/image-2.png", "uploads/image-3.png", "uploads/image.png"]);

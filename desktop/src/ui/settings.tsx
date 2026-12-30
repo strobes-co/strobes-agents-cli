@@ -2,7 +2,9 @@
 
 import React, { useEffect, useState } from 'react';
 import { api, type Session } from '../api';
+import { tellApprovals } from './approvals';
 import { Button, Dialog, Segments, Switch } from './kit';
+import AiSettings from './library/ai-settings';
 import { isMac } from './setup';
 import { chooseTheme, themeChoice, type ThemeChoice } from './theme';
 import { useToasts } from './toasts';
@@ -13,6 +15,7 @@ const Setting: React.FC<{ title: string; text: string; children?: React.ReactNod
 
 const Settings: React.FC<{ open: boolean; session: Session; onSession: (s: Session) => void; onSetup: () => void; onClose: () => void }> = ({ open, session, onSession, onSetup, onClose }) => {
     const { fail } = useToasts();
+    const [which, setWhich] = useState<'app' | 'ai'>('app');
     const [theme, setTheme] = useState<ThemeChoice>(themeChoice);
     // The terminal may have changed them since.
     useEffect(() => {
@@ -21,6 +24,8 @@ const Settings: React.FC<{ open: boolean; session: Session; onSession: (s: Sessi
     const profile = session.profiles.find((p) => p.name === session.current);
     return (
         <Dialog open={open} title="Settings" className="dialog--wide" onClose={onClose}>
+            <div className="settings__which"><Segments label="Which" value={which} options={[{ value: 'app', label: 'This app' }, { value: 'ai', label: 'AI' }]} onChange={setWhich} /></div>
+            {which === 'ai' ? <AiSettings /> : <>
             <Setting title="Appearance" text="How the window looks.">
                 <Segments
                     label="Appearance"
@@ -30,7 +35,7 @@ const Settings: React.FC<{ open: boolean; session: Session; onSession: (s: Sessi
                 />
             </Setting>
             <Setting title="Ask before actions that need approval" text="When off, tasks running on this computer have their actions approved as they come. The terminal uses the same setting.">
-                <Switch label="Ask before actions that need approval" on={session.askApprovals} onChange={(on) => void api.setAskApprovals(on).then(onSession, fail)} />
+                <Switch label="Ask before actions that need approval" on={session.askApprovals} onChange={(on) => void api.setAskApprovals(on).then((s) => { onSession(s); tellApprovals(s); }, fail)} />
             </Setting>
             <Setting title="Give the agents’ browser its own window" text="Off, Chrome is only in the Browser panel. Some sites treat a browser without a window differently; turn this on if one refuses to load. Applies to browsers opened from now on.">
                 <Switch label="Give the agents’ browser its own window" on={!session.hideBrowser} onChange={(on) => void api.setHideBrowser(!on).then(onSession, fail)} />
@@ -42,6 +47,7 @@ const Settings: React.FC<{ open: boolean; session: Session; onSession: (s: Sessi
                 <Button look="line" onClick={() => void api.signOut().then((s) => { onClose(); onSession(s); }, fail)}>Sign out</Button>
             </Setting>
             <p className="version">Version {session.version}</p>
+            </>}
         </Dialog>
     );
 };

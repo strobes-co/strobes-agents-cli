@@ -5,12 +5,11 @@ import { AnimatePresence, motion } from 'motion/react';
 import React, { useDeferredValue, useMemo, useState } from 'react';
 import { api, type Asset, type Finding } from '../api';
 import { assetName, assetType, sortAssets } from '../model/assets';
-import { Button, Severity } from './kit';
+import { Button, Severity, usePages } from './kit';
 import { move, page } from './motion';
 import { useToasts } from './toasts';
 import { Loading } from './turns';
 
-const MAX_ROWS = 300;
 const ICON: Record<number, CarbonIconType> = { 1: Application, 2: Mobile, 3: Network_3, 4: Cloud, 5: Application, 6: Api_1, 7: Code };
 const isWeb = (target: string) => /^https?:\/\//i.test(target);
 
@@ -30,9 +29,11 @@ const Assets: React.FC<AssetsProps> = ({ assets, failed, findings, selected, onS
     const [query, setQuery] = useState('');
     const needle = useDeferredValue(query.trim().toLowerCase());
     const sorted = useMemo(() => sortAssets(assets ?? [], findings), [assets, findings]);
+    const hits = sorted.filter(({ asset }) => !needle || `${asset.name} ${asset.target ?? ''} ${assetType(asset)}`.toLowerCase().includes(needle));
+    // Before the ways out below: it keeps its place between them.
+    const { rows, pager } = usePages(hits, ({ asset }) => asset.id, selected, needle);
     if (!assets) return failed ? <div className="empty"><Network_3 size={32} /><p>The assets couldn’t be loaded. They are asked for again in a moment.</p></div> : <Loading label="Loading assets" />;
     if (assets.length === 0) return <div className="empty"><Network_3 size={32} /><p>No assets so far. Agents add what they find, or tell one what to add.</p></div>;
-    const hits = sorted.filter(({ asset }) => !needle || `${asset.name} ${asset.target ?? ''} ${assetType(asset)}`.toLowerCase().includes(needle));
     const open = sorted.find(({ asset }) => asset.id === selected) ?? hits[0];
     const target = open?.asset.target ?? '';
     return (
@@ -40,7 +41,7 @@ const Assets: React.FC<AssetsProps> = ({ assets, failed, findings, selected, onS
             <div className="findings__list">
                 <label className="search"><Search size={16} /><input placeholder="Search assets" value={query} onChange={(e) => setQuery(e.target.value)} /></label>
                 <div className="scroll">
-                    {hits.slice(0, MAX_ROWS).map(({ asset, found }) => {
+                    {rows.map(({ asset, found }) => {
                         const Icon = ICON[asset.type] ?? Network_3;
                         const isOpen = asset.id === open?.asset.id;
                         return (
@@ -52,9 +53,9 @@ const Assets: React.FC<AssetsProps> = ({ assets, failed, findings, selected, onS
                             </button>
                         );
                     })}
-                    {hits.length > MAX_ROWS && <p className="note">{hits.length - MAX_ROWS} more. Search to find them.</p>}
                     {hits.length === 0 && <p className="note">Nothing matches.</p>}
                 </div>
+                {pager}
             </div>
             <AnimatePresence mode="wait" initial={false}>
                 {open && (

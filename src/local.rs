@@ -141,11 +141,15 @@ pub async fn run_tool_ctx(tool_name: &str, input: &serde_json::Value, ctx: Optio
                 captured_network: vec![],
             },
         },
-        other => LocalResult {
-            output: String::new(),
-            exit_code: None,
-            error: Some(format!("unsupported local tool in TUI build: {other}")),
-            captured_network: vec![],
+        other => match crate::own_tools::call(other, input).await {
+            Some(Ok(output)) => LocalResult { output, exit_code: Some(0), error: None, captured_network: vec![] },
+            Some(Err(e)) => LocalResult { output: String::new(), exit_code: None, error: Some(e), captured_network: vec![] },
+            None => LocalResult {
+                output: String::new(),
+                exit_code: None,
+                error: Some(format!("unsupported local tool in TUI build: {other}")),
+                captured_network: vec![],
+            },
         },
     }
 }

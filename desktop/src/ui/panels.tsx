@@ -1,15 +1,19 @@
 /** The side panel: what waits, agents, workflow, browsers, files, commands, usage. */
 
-import { ArrowLeft, ChevronRight, Close, Document, Flow, Folder, FolderOpen, Laptop, Maximize, Meter, Minimize, Notification, Plug, Screen, Search, Settings, StopFilledAlt, Task, Terminal } from '@carbon/icons-react';
+import {
+    Add, ArrowLeft, ChevronRight, Close, Document, Flow, Folder, FolderOpen, Laptop, Maximize, Meter, Minimize, Mobile, Notification, Plug, Screen, Search, Settings, StopFilledAlt, Task, Terminal,
+} from '@carbon/icons-react';
 import { AnimatePresence, LayoutGroup, motion } from 'motion/react';
 import React, { useEffect, useRef, useState } from 'react';
-import { api, type BrowserInfo, type FileEntry, type Job, type Script } from '../api';
+import { api, type AndroidStatus, type BrowserInfo, type FileEntry, type Job, type Script } from '../api';
 import { duration, isOpen, shortAge, taskTitle, type TaskRow, type TaskState } from '../model/tasks';
 import { commandTitle, failureLine, languageName, stripAnsi } from '../model/tools';
 import Boundary from './boundary';
+import AndroidPanel from './android';
+import Artifacts from './library/artifacts';
 import BrowserPanel from './browser';
 import Connections from './connections';
-import { Button, Confirm, Count, cx, Fold, IconButton, Segments, StateMark, type Ask } from './kit';
+import { Button, Confirm, Count, cx, Fold, IconButton, Segments, Spinner, StateMark, type Ask } from './kit';
 import { fade, move, slide } from './motion';
 import { CodeBlock, Coloured, CopyButton } from './code';
 import Md from './markdown';
@@ -23,6 +27,7 @@ export const VIEWS = [
     { id: 'agents', label: 'Tasks', Icon: Task },
     { id: 'workflow', label: 'Workflow', Icon: Flow },
     { id: 'browser', label: 'Browser', Icon: Screen },
+    { id: 'android', label: 'Android', Icon: Mobile },
     { id: 'files', label: 'Files', Icon: Folder },
     { id: 'terminal', label: 'Commands', Icon: Terminal },
     { id: 'connections', label: 'Connections', Icon: Plug },
@@ -38,10 +43,13 @@ export interface PanelProps {
     activeThreadId: string | null;
     onOpen: (threadId: string) => void;
     onFindings: () => void;
+    onWorkflows: () => void;
     browsers: BrowserInfo[] | null;
     /** The agents' Chrome has a window of its own as well. */
     hasBrowserWindow: boolean;
     onReloadBrowsers: () => void;
+    android: AndroidStatus | null;
+    onReloadAndroid: () => void;
 }
 
 const Empty: React.FC<{ icon: React.ReactNode; children: React.ReactNode }> = ({ icon, children }) => (
@@ -148,12 +156,20 @@ const Requests: React.FC<PanelProps> = ({ workspaceId, data, onOpen }) => {
 const phaseState = (status: string): TaskState =>
     status === 'completed' ? 'done' : status === 'running' || status === 'in_progress' ? 'running' : status === 'failed' ? 'failed' : 'idle';
 
-const Workflow: React.FC<PanelProps> = ({ workspaceId, data }) => {
+const Workflow: React.FC<PanelProps> = ({ workspaceId, data, onWorkflows }) => {
     const { fail } = useToasts();
     const [busy, setBusy] = useState(false);
     const [ask, setAsk] = useState<Ask | null>(null);
     const { workflow } = data;
-    if (!workflow) return <Empty icon={<Flow size={32} />}>No workflow here. Start one with “strobes workflow” in a terminal.</Empty>;
+    if (!workflow) {
+        return (
+            <div className="empty">
+                <Flow size={32} />
+                <p>A workflow takes agents through a whole assessment, phase by phase. None runs here.</p>
+                <Button look="line" onClick={onWorkflows}>Choose a workflow</Button>
+            </div>
+        );
+    }
     const act = async (action: 'pause' | 'resume' | 'cancel') => {
         setBusy(true);
         await api.workflowAction(workspaceId, action).then(data.refresh, fail);
@@ -169,6 +185,7 @@ const Workflow: React.FC<PanelProps> = ({ workspaceId, data }) => {
             {[...workflow.phases].sort((a, b) => a.order - b.order).map((p) => (
                 <div key={p.phaseKey} className="row"><StateMark state={phaseState(p.status)} /><span className="row__title">{p.phaseName}</span></div>
             ))}
+            {['completed', 'failed', 'cancelled'].includes(status) && <div className="actions"><Button look="line" onClick={onWorkflows}>Run another</Button></div>}
             {!['completed', 'failed', 'cancelled'].includes(status) && (
                 <div className="actions">
                     {status === 'running' && <Button look="line" disabled={busy} onClick={() => void act('pause')}>Pause</Button>}
@@ -181,7 +198,9 @@ const Workflow: React.FC<PanelProps> = ({ workspaceId, data }) => {
     );
 };
 
-// ---- Browser ----
+// ---- Browser and Android ----
+
+const Android: React.FC<PanelProps> = ({ android, onReloadAndroid }) => <AndroidPanel android={android} onReload={onReloadAndroid} />;
 
 const Browsers: React.FC<PanelProps> = ({ workspaceId, browsers, hasBrowserWindow, onReloadBrowsers }) => (
     <BrowserPanel workspaceId={workspaceId} browsers={browsers} hasWindow={hasBrowserWindow} onReload={onReloadBrowsers} />
@@ -200,15 +219,55 @@ const FileText: React.FC<{ name: string; text: string }> = ({ name, text }) => {
 
 const size = (n: number) => (n < 1024 ? `${n} B` : n < 1024 ** 2 ? `${Math.round(n / 1024)} KB` : `${(n / 1024 ** 2).toFixed(1)} MB`);
 
-const Files: React.FC<PanelProps> = ({ workspaceId }) => {
+const MAX_UPLOAD = 25 * 1024 * 1024;
+
+const toBase64 = (file: File) => new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result).split(',')[1] ?? '');
+    reader.onerror = () => reject(new Error(`${file.name} couldn’t be read. Folders can’t be added this way.`));
+    reader.readAsDataURL(file);
+});
+
+const Files: React.FC<PanelProps> = (props) => {
+    const [which, setWhich] = useState<'files' | 'made'>('files');
+    return (
+        <>
+            <div className="switcher"><Segments label="Show" value={which} options={[{ value: 'files', label: 'Files' }, { value: 'made', label: 'Artifacts' }]} onChange={setWhich} /></div>
+            {which === 'files' ? <WorkspaceFiles {...props} /> : <Artifacts workspaceId={props.workspaceId} onOpenTask={props.onOpen} />}
+        </>
+    );
+};
+
+const WorkspaceFiles: React.FC<PanelProps> = ({ workspaceId }) => {
     const { fail } = useToasts();
     const [folder, setFolder] = useState('');
     const [files, setFiles] = useState<FileEntry[] | null>(null);
     const [open, setOpen] = useState<{ file: FileEntry; text: string | null | undefined } | null>(null);
     const direction = useRef(1);
+    const [version, setVersion] = useState(0);
+    const [adding, setAdding] = useState(0);
+    const [isOver, setIsOver] = useState(false);
+    const picker = useRef<HTMLInputElement>(null);
+    const add = async (list: File[]) => {
+        setAdding((n) => n + list.length);
+        // One after another: the server names them, and each has to see the last.
+        for (const file of list) {
+            try {
+                if (file.size > MAX_UPLOAD) throw new Error(`${file.name} is over 25 MB.`);
+                await api.upload(workspaceId, file.name, await toBase64(file), folder);
+            } catch (e) {
+                fail(e);
+            }
+            setAdding((n) => n - 1);
+        }
+        setVersion((v) => v + 1);
+    };
+    const shownFolder = useRef('\u0000');
     useEffect(() => {
         let isOver = false;
-        setFiles(null);
+        // Read again after an upload, what is there stays meanwhile.
+        if (shownFolder.current !== folder) setFiles(null);
+        shownFolder.current = folder;
         api.files(workspaceId, folder).then(
             (list) => !isOver && setFiles([...list].sort((a, b) => Number(b.isFolder) - Number(a.isFolder) || a.name.localeCompare(b.name))),
             (e) => {
@@ -220,7 +279,7 @@ const Files: React.FC<PanelProps> = ({ workspaceId }) => {
         return () => {
             isOver = true;
         };
-    }, [workspaceId, folder, fail]);
+    }, [workspaceId, folder, version, fail]);
     const enter = (f: FileEntry) => {
         direction.current = 1;
         if (f.isFolder) return setFolder(f.path.replace(/\/$/, ''));
@@ -241,13 +300,28 @@ const Files: React.FC<PanelProps> = ({ workspaceId }) => {
     const reveal = (path: string) => void api.revealFile(workspaceId, path).catch(fail);
     const here = open ? open.file.name : folder.split('/').pop();
     return (
-        <>
+        <div
+            className={isOver ? 'drop drop--over' : 'drop'}
+            onDragOver={(e) => {
+                if (open || !e.dataTransfer.types.includes('Files')) return;
+                e.preventDefault();
+                setIsOver(true);
+            }}
+            onDragLeave={(e) => !e.currentTarget.contains(e.relatedTarget as Node | null) && setIsOver(false)}
+            onDrop={(e) => {
+                if (open) return;
+                e.preventDefault();
+                setIsOver(false);
+                void add([...e.dataTransfer.files]);
+            }}
+        >
+            <input ref={picker} type="file" multiple hidden onChange={(e) => { if (e.target.files) void add([...e.target.files]); e.target.value = ''; }} />
             <div className="crumb">
                 {here ? <><IconButton label="Back" onClick={back}><ArrowLeft size={16} /></IconButton><span>{here}</span></> : <span>Workspace files</span>}
                 <span className="gap" />
                 {open
                     ? <Button look="line" onClick={() => reveal(open.file.path)}>Show in folder</Button>
-                    : <IconButton label="Open the folder on this computer" side="left" onClick={() => void api.openFolder(workspaceId).catch(fail)}><FolderOpen size={16} /></IconButton>}
+                    : <>{adding > 0 ? <span className="adding"><Spinner />Adding {adding}</span> : <IconButton label="Add files" side="left" onClick={() => picker.current?.click()}><Add size={16} /></IconButton>}<IconButton label="Open the folder on this computer" side="left" onClick={() => void api.openFolder(workspaceId).catch(fail)}><FolderOpen size={16} /></IconButton></>}
             </div>
             <AnimatePresence mode="popLayout" initial={false} custom={direction.current}>
                 <motion.div
@@ -265,7 +339,7 @@ const Files: React.FC<PanelProps> = ({ workspaceId }) => {
                     ) : (
                         <>
                             {!files && <Loading label="Loading files" />}
-                            {files?.length === 0 && <p className="note">This folder is empty.</p>}
+                            {files?.length === 0 && <p className="note">This folder is empty. Drop files here to add them.</p>}
                             {files?.map((f) => (
                                 <button key={f.path} type="button" className="row" onClick={() => enter(f)}>
                                     {f.isFolder ? <Folder size={16} /> : <Document size={16} />}
@@ -277,7 +351,8 @@ const Files: React.FC<PanelProps> = ({ workspaceId }) => {
                     )}
                 </motion.div>
             </AnimatePresence>
-        </>
+            {isOver && <p className="drop__here">Drop to add {folder ? `to ${folder.split('/').pop()}` : 'to the workspace'}</p>}
+        </div>
     );
 };
 
@@ -414,7 +489,7 @@ const Usage: React.FC<PanelProps> = ({ data }) => {
 };
 
 const CONTENT: Record<PanelView, React.FC<PanelProps>> = {
-    requests: Requests, agents: Agents, workflow: Workflow, browser: Browsers, files: Files, terminal: Commands, connections: Connections, usage: Usage,
+    requests: Requests, agents: Agents, workflow: Workflow, browser: Browsers, android: Android, files: Files, terminal: Commands, connections: Connections, usage: Usage,
 };
 
 // ---- The panel and its rail ----
@@ -510,14 +585,15 @@ export const Panel: React.FC<PanelProps & { view: PanelView | null; isFull: bool
     );
 };
 
-export const Rail: React.FC<{ view: PanelView | null; data: WorkspaceData; jobs: Job[]; hasBrowser: boolean; onView: (view: PanelView | null) => void; onSettings: () => void }> = ({
-    view, data, jobs, hasBrowser, onView, onSettings,
+export const Rail: React.FC<{ view: PanelView | null; data: WorkspaceData; jobs: Job[]; hasBrowser: boolean; hasAndroid: boolean; onView: (view: PanelView | null) => void; onSettings: () => void }> = ({
+    view, data, jobs, hasBrowser, hasAndroid, onView, onSettings,
 }) => {
     const badge: Partial<Record<PanelView, 'waiting' | 'on' | false>> = {
         requests: data.requests.length > 0 && 'waiting',
         agents: data.groups.active.some((t) => t.state === 'running') && 'on',
         workflow: data.workflow?.status === 'running' && 'on',
         browser: hasBrowser && 'on',
+        android: hasAndroid && 'on',
         terminal: jobs.some((j) => j.running) && 'on',
     };
     return (

@@ -12,6 +12,7 @@ pub mod jobs;
 pub mod local;
 pub mod mcp;
 pub mod mcp_auth;
+pub mod own_tools;
 pub mod pack;
 pub mod project;
 pub mod pulse;

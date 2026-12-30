@@ -3327,7 +3327,7 @@ impl App {
     pub fn set_slash_commands(&mut self, cmds: Vec<crate::api::SlashCmd>) {
         // Built-ins first; a server command can't shadow one.
         let mut all: Vec<crate::api::SlashCmd> = all_builtin_commands()
-            .map(|(n, d)| crate::api::SlashCmd { name: n.to_string(), description: d.to_string(), argument_hint: String::new() })
+            .map(|(n, d)| crate::api::SlashCmd { name: n.to_string(), description: d.to_string(), argument_hint: String::new(), source: "cli".into() })
             .collect();
         all.extend(cmds.into_iter().filter(|c| builtin_command(&c.name).is_none()));
         self.slash_commands = all;

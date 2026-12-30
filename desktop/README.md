@@ -69,6 +69,21 @@ secrets of the repository, for the workflow), and
   version. Hosted servers can sign people in through the browser (`src/mcp_auth.rs`
   of the CLI; `strobes mcp login <name>`); tokens are kept in `mcp-auth.json`,
   readable by the user only, and sent only to the address they were given for.
+- **HTTP history** is one list: what this computer recorded, from
+  `homes/<workspace>/.strobes/evidence/http_history.jsonl`, and the workspace's shared
+  table. Every browser in the app is recorded, whoever drives it
+  (`src-tauri/src/recorder.rs`). The proxy (`src-tauri/src/proxy.rs`) records any other
+  program that is pointed at it, for one workspace at a time. It is off until turned on,
+  listens on this computer only unless other devices are let in, and reads HTTPS for
+  programs that trust its certificate; the certificate's key stays in `proxy/` in the
+  config folder. It accepts any certificate of a server, as testing tools do. The file
+  holds sessions and passwords as they were sent: treat it as sensitive.
+- **Android** is a rooted phone in a virtual machine, from
+  [strobes-android-sandbox](https://github.com/strobes-co/strobes-android-sandbox): about
+  1.2 GB, downloaded once and checked against the hash in `src-tauri/src/android.rs`.
+  To move to another release, change `VERSION` and `MANIFEST` there. It needs a computer
+  that can run virtual machines. Agents reach it through Strobes Bridge, as a test device of the
+  organization, and can start it with `android_start`.
 - **MCP servers** (Connections) are the CLI's own `mcp.json`, in Claude Code's
   format. The page sees the names of variables and headers, never their values.
 - **Open in** hands a task to Claude Code, Codex, Gemini CLI, Cursor CLI, OpenCode

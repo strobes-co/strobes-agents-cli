@@ -4,9 +4,11 @@ import { Add, ChevronDown, Close, Document, Send, StopFilledAlt } from '@carbon/
 import { AnimatePresence, motion } from 'motion/react';
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { api, type Model, type RunOptions } from '../api';
-import { IconButton, Menu, Spinner, Tip } from './kit';
+import { useAsksApprovals } from './approvals';
+import { IconButton, Menu, Spinner, Switch, Tip } from './kit';
 import { move, pop } from './motion';
 import { ModelIcon } from './provider-icons';
+import { useSlash } from './slash';
 import { useToasts } from './toasts';
 
 const KEY = 'strobes.run-options';
@@ -85,6 +87,9 @@ const Composer: React.FC<ComposerProps> = ({ workspaceId, text, onText, placehol
     }, [text]);
     useEffect(() => input.current?.focus({ preventScroll: true }), []);
 
+    const [asks, setAsks] = useAsksApprovals();
+    const slash = useSlash(text, (t) => { onText(t); input.current?.focus({ preventScroll: true }); });
+
     const choose = (next: RunOptions) => {
         setRun(next);
         localStorage.setItem(KEY, JSON.stringify(next));
@@ -135,6 +140,7 @@ const Composer: React.FC<ComposerProps> = ({ workspaceId, text, onText, placehol
     return (
         <div className="composer">
             {children}
+            {slash.menu}
             <div
                 className={isOver ? 'composer__box composer__box--over' : 'composer__box'}
                 onDragOver={(e) => {
@@ -177,6 +183,7 @@ const Composer: React.FC<ComposerProps> = ({ workspaceId, text, onText, placehol
                         add(e.clipboardData.files);
                     }}
                     onKeyDown={(e) => {
+                        if (slash.onKey(e)) return;
                         if (e.key !== 'Enter' || e.shiftKey || e.nativeEvent.isComposing) return;
                         e.preventDefault();
                         void send();
@@ -185,6 +192,11 @@ const Composer: React.FC<ComposerProps> = ({ workspaceId, text, onText, placehol
                 <div className="composer__bar">
                     <input ref={picker} type="file" multiple hidden onChange={(e) => { if (e.target.files) add(e.target.files); e.target.value = ''; }} />
                     <IconButton label="Add files" side="top" onClick={() => picker.current?.click()}><Add size={20} /></IconButton>
+                    {asks !== null && (
+                        <Tip label={asks ? 'Actions that need approval wait for you' : 'Actions are approved as they come, in every task on this computer'} side="top">
+                            <span className="composer__auto"><Switch label="Auto-approve" on={!asks} onChange={(on) => void setAsks(!on).catch(fail)} />Auto-approve</span>
+                        </Tip>
+                    )}
                     <span className="gap" />
                     <Menu
                         label="Model and effort"

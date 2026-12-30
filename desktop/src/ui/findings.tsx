@@ -7,13 +7,12 @@ import { api, type Finding } from '../api';
 import { refsIn } from '../model/evidence';
 import { EvidenceList } from './evidence';
 import { FixFindingIn } from './handoff';
-import { Severity } from './kit';
+import { Severity, usePages } from './kit';
 import Md from './markdown';
 import { move, page } from './motion';
 import { Loading } from './turns';
 
 /** Rows drawn; a search narrows the rest. */
-const MAX_ROWS = 300;
 
 interface FindingsProps {
     workspaceId: string;
@@ -67,6 +66,7 @@ const Findings: React.FC<FindingsProps> = ({ workspaceId, findings, loaded, sele
     const needle = useDeferredValue(query.trim().toLowerCase());
     const hits = findings.filter((f) => !needle || `${f.title} ${f.asset ?? ''} ${f.severity_label}`.toLowerCase().includes(needle));
     const open = findings.find((f) => f.id === selected) ?? hits[0];
+    const { rows, pager } = usePages(hits, (f) => f.id, selected, needle);
     const toAsset = open?.asset ? onAsset(open.asset) : undefined;
     if (loaded && findings.length === 0) {
         return <div className="empty"><Security size={32} /><p>No findings so far.</p></div>;
@@ -77,7 +77,7 @@ const Findings: React.FC<FindingsProps> = ({ workspaceId, findings, loaded, sele
                 <label className="search"><Search size={16} /><input placeholder="Search findings" value={query} onChange={(e) => setQuery(e.target.value)} /></label>
                 <div className="scroll">
                     {!loaded && <Loading label="Loading findings" />}
-                    {hits.slice(0, MAX_ROWS).map((f) => (
+                    {rows.map((f) => (
                         <button key={f.id} type="button" className="row" aria-current={f.id === open?.id || undefined} onClick={() => onSelect(f.id)}>
                             {f.id === open?.id && <motion.i className="row__mark" layoutId="finding" transition={move} />}
                             <Severity label={f.severity_label} />
@@ -85,9 +85,9 @@ const Findings: React.FC<FindingsProps> = ({ workspaceId, findings, loaded, sele
                             <span className="row__meta">{f.severity_label}</span>
                         </button>
                     ))}
-                    {hits.length > MAX_ROWS && <p className="note">{hits.length - MAX_ROWS} more. Search to find them.</p>}
                     {loaded && hits.length === 0 && <p className="note">Nothing matches.</p>}
                 </div>
+                {pager}
             </div>
             <AnimatePresence mode="wait" initial={false}>
                 {open && (

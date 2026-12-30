@@ -213,7 +213,8 @@ pub fn client_context() -> Value {
     if !skills.is_empty() {
         ctx["local_skills"] = json!(skills);
     }
-    let tools = crate::mcp::client_tools();
+    let mut tools = crate::own_tools::list();
+    tools.extend(crate::mcp::client_tools());
     if !tools.is_empty() {
         ctx["client_tools"] = json!(tools);
     }

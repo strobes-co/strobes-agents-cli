@@ -1,3 +1,5 @@
+import { finished, missingIn, move as moveItem, newWorkflow, otherHead, skillText, slugOf, spoken, variablesIn } from './library';
+import { asCurl, headersOf, isWeb, joinRows, matchExchange, mergeRows, once, toExchange } from './traffic';
 import { describe, expect, it } from 'vitest';
 import type { Approval, Asset, Finding, SavedEvent, Thread } from '../api';
 import { assetName, assetType, findingsOn, sortAssets } from './assets';
@@ -373,5 +375,108 @@ describe('errors', () => {
         // Its own words stay, and a number isn't always a status.
         for (const own of ['Budget exceeded', 'HTTP 403: You can\'t approve here', 'Task 401 is gone.', 'a.png is over 25 MB.']) expect(explain(own)).toEqual({ kind: 'other', text: own });
         expect(explain('error sending request for url (https://a.test/organizations/123/x)').text).not.toContain('a.test');
+    });
+});
+
+describe('traffic', () => {
+    const row = (data: Record<string, unknown>) => toExchange({ id: '1', createdAt: '2026-01-01T00:00:00Z', data });
+
+    it('reads headers however they were written', () => {
+        expect(headersOf('{"A":"1","B":["2","3"]}')).toEqual([['A', '1'], ['B', '2, 3']]);
+        expect(headersOf('[["A","1"],{"name":"B","value":"2"}]')).toEqual([['A', '1'], ['B', '2']]);
+        expect(headersOf('Host: a.example:8080\nX: y')).toEqual([['Host', 'a.example:8080'], ['X', 'y']]);
+        expect(headersOf('')).toEqual([]);
+        expect(headersOf(null)).toEqual([]);
+    });
+
+    it('splits an address, and leaves a strange one alone', () => {
+        const e = row({ method: 'post', url: 'https://a.example/x?y=1', status_code: '201', response_time_ms: 0 });
+        expect([e.method, e.host, e.path, e.status, e.ms]).toEqual(['POST', 'a.example', '/x?y=1', 201, 0]);
+        expect(row({ url: 'not an address' }).path).toBe('not an address');
+        expect(row({}).ms).toBeNull();
+    });
+
+    it('adds what is new, once', () => {
+        const [a, b, c] = [{ id: 'a' }, { id: 'b' }, { id: 'c' }];
+        const now = [b, c];
+        expect(mergeRows(now, [a, b])).toEqual([a, b, c]);
+        expect(mergeRows(now, [b, c])).toBe(now);
+    });
+
+    it('leaves out the browser’s own pages', () => {
+        expect(['https://a.example', 'HTTP://b', 'chrome://new-tab-page/x', 'data:text/html,x', ''].map(isWeb)).toEqual([true, true, false, false, false]);
+    });
+
+    it('joins two lists without showing one request twice', () => {
+        const e = (id: string, at: string, url: string) => toExchange({ id, createdAt: at, data: { url, status_code: 200, timestamp: at } });
+        const here = [e('h3', '2026-01-01T00:00:03Z', 'a'), e('h2', '2026-01-01T00:00:01Z', 'x'), e('h1', '2026-01-01T00:00:01Z', 'x')];
+        const there = [e('t4', '2026-01-01T00:00:04Z', 'cloud'), e('t2', '2026-01-01T00:00:01.120Z', 'x'), e('t0', '2025-12-31T00:00:00Z', 'old')];
+        expect(joinRows(here, there).map((r) => r.id)).toEqual(['t4', 'h3', 'h2', 'h1', 't0']);
+        expect(joinRows([], there)).toBe(there);
+        expect(joinRows(here, [])).toBe(here);
+    });
+
+    it('shows once what an agent’s code notes again', () => {
+        const e = (id: string, from: string, headers: string) => toExchange({ id, createdAt: '', data: { url: 'https://a.example/', status_code: 200, profile: from, request_headers: headers } });
+        const own = '{"Accept":"*/*"}';
+        const ids = (rows: ReturnType<typeof e>[]) => once(rows).map((r) => r.id);
+        expect(ids([e('note', 'default', '{}'), e('own', 'default', own)])).toEqual(['own']);
+        // Two requests, of which the app saw one; another browser; no app.
+        expect(ids([e('n2', 'default', '{}'), e('n1', 'default', '{}'), e('own', 'default', own)])).toEqual(['n2', 'own']);
+        expect(ids([e('other', 'admin', '{}'), e('own', 'default', own)])).toEqual(['other', 'own']);
+        expect(ids([e('n1', 'default', '{}')])).toEqual(['n1']);
+    });
+
+    it('filters by words and status', () => {
+        const e = row({ method: 'GET', url: 'https://a.example/admin', status_code: 403 });
+        expect(matchExchange(e, ['admin', 'get'], '4')).toBe(true);
+        expect(matchExchange(e, [], '2')).toBe(false);
+        expect(matchExchange(e, ['other'], 'all')).toBe(false);
+    });
+
+    it('writes a command that can’t break out of its quotes', () => {
+        const e = row({ method: 'POST', url: "https://a.example/'$(id)", request_headers: '{"X-A":"b","Content-Length":"3"}', request_body: "it's" });
+        expect(asCurl(e)).toBe("curl 'https://a.example/'\\''$(id)' \\\n  -X POST \\\n  -H 'X-A: b' \\\n  --data-raw 'it'\\''s'");
+    });
+});
+
+describe('skills and workflows', () => {
+    it('keeps what the form doesn’t show', () => {
+        const was = '---\nname: a\ndescription: |\n  two\n  lines\nallowed-tools: x y\nmetadata:\n  a: 1\n---\n\n# Hi';
+        const rest = otherHead(was);
+        expect(rest).toBe('allowed-tools: x y\nmetadata:\n  a: 1');
+        expect(skillText({ name: 'A: b', description: 'say "hi"\nagain', instructions: '# Hi', rest })).toBe('---\nname: "A: b"\ndescription: "say \\"hi\\" again"\nallowed-tools: x y\nmetadata:\n  a: 1\n---\n\n# Hi\n');
+        expect(slugOf('  My Skill, v2! ')).toBe('my-skill-v2');
+    });
+
+    it('gives new parts a key and leaves the others theirs', () => {
+        const spec = finished({ name: ' W ', description: '', required_variables: [], extra: 1, phases: [
+            { key: 'recon', name: 'Recon', order: 5, tasks: [{ key: 'a', title: 'Old', instructions: 'x', kind: 'agent' }] },
+            { key: '', name: 'Recon', order: 0, tasks: [{ key: '', title: 'A', instructions: 'x' }, { key: '', title: '!!', instructions: 'x' }] },
+        ] });
+        expect(spec.name).toBe('W');
+        expect(spec.extra).toBe(1);
+        expect(spec.phases.map((p) => [p.key, p.order])).toEqual([['recon', 0], ['recon_2', 1]]);
+        expect(spec.phases.flatMap((p) => p.tasks.map((t) => t.key))).toEqual(['a', 'a_2', 'task']);
+        expect(spec.phases[0].tasks[0].kind).toBe('agent');
+    });
+
+    it('says what is missing', () => {
+        const spec = newWorkflow();
+        expect(missingIn(spec)).toBe('Give the workflow a name.');
+        spec.name = 'W';
+        expect(missingIn(spec)).toBe('Give phase 1 a name.');
+        spec.phases[0].name = 'Recon';
+        spec.phases[0].tasks[0].title = 'Look';
+        expect(missingIn(spec)).toBe('Recon has a task without instructions.');
+        spec.phases[0].tasks[0].instructions = 'Scan {target} with {{literal}} and {depth}';
+        expect(missingIn(spec)).toBeNull();
+        expect(variablesIn(spec)).toEqual(['target', 'depth']);
+    });
+
+    it('moves within the list only', () => {
+        expect(moveItem([1, 2, 3], 0, 1)).toEqual([2, 1, 3]);
+        expect(moveItem([1, 2], 0, -1)).toEqual([1, 2]);
+        expect(spoken('target_url')).toBe('Target url');
     });
 });

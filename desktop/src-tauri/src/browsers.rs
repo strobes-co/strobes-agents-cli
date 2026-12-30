@@ -56,6 +56,25 @@ fn socket(target: &Value, port: u16) -> Option<String> {
     url.starts_with(&format!("ws://127.0.0.1:{port}/")).then(|| url.to_string())
 }
 
+/// Every browser of every workspace: whose, its name, and its debugger for all
+/// tabs. That address has an id Chrome made for this run, so another program
+/// that has the port by now is not taken for it. Some may have ended.
+pub fn all() -> Vec<(String, String, String)> {
+    let homes = std::fs::read_dir(config::config_dir().join("homes")).into_iter().flatten().flatten();
+    let mut found = Vec::new();
+    for home in homes {
+        let workspace_id = home.file_name().to_string_lossy().into_owned();
+        for browser in std::fs::read_dir(folder(&workspace_id)).into_iter().flatten().flatten() {
+            let Ok(text) = std::fs::read_to_string(browser.path().join("DevToolsActivePort")) else { continue };
+            let mut lines = text.lines().map(str::trim);
+            if let (Some(Ok(port)), Some(path)) = (lines.next().map(str::parse::<u16>), lines.next().filter(|p| p.starts_with("/devtools/"))) {
+                found.push((workspace_id.clone(), browser.file_name().to_string_lossy().into_owned(), format!("ws://127.0.0.1:{port}{path}")));
+            }
+        }
+    }
+    found
+}
+
 async fn call(url: &str, method: &str, params: Value) -> Result<Value, String> {
     let talk = async {
         let (mut ws, _) = tokio_tungstenite::connect_async(url).await.map_err(|e| e.to_string())?;

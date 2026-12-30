@@ -5,11 +5,17 @@
 //! only gets the commands below: it never sees an API key, and can't make a
 //! request of its own.
 
+pub mod adb;
+pub mod android;
 pub mod backend;
 pub mod browsers;
 pub mod chats;
 pub mod handoff;
+pub mod history;
+pub mod library;
 pub mod mcps;
+pub mod proxy;
+pub mod recorder;
 pub mod session;
 pub mod setup;
 
@@ -65,7 +71,10 @@ fn session(app: App<'_>) -> SessionInfo {
 
 #[tauri::command]
 fn use_profile(app: App<'_>, name: String) -> Res<SessionInfo> {
-    app.use_profile(&name)
+    let session = app.use_profile(&name)?;
+    // The phone goes with the person, to the organization they are in now.
+    tauri::async_runtime::spawn(android::connect_agents(app.client()));
+    Ok(session)
 }
 
 #[tauri::command]
@@ -278,10 +287,10 @@ async fn reveal_file(app: App<'_>, handle: AppHandle, workspace_id: String, path
 
 /// `data` is base64.
 #[tauri::command]
-async fn upload(app: App<'_>, workspace_id: String, name: String, data: String) -> Res<String> {
+async fn upload(app: App<'_>, workspace_id: String, name: String, data: String, folder: Option<String>) -> Res<String> {
     use base64::Engine;
     let bytes = base64::engine::general_purpose::STANDARD.decode(data).map_err(|_| "This file couldn't be read.")?;
-    app.upload(&workspace_id, &name, bytes).await
+    app.upload(&workspace_id, &name, bytes, folder.as_deref()).await
 }
 
 #[tauri::command]
@@ -374,6 +383,163 @@ async fn browser_show(workspace_id: String, name: String) -> Res<()> {
 #[tauri::command]
 async fn browser_close(workspace_id: String, name: String) -> Res<()> {
     browsers::close(&backend::uuid(&workspace_id)?, &name).await
+}
+
+/// What a message can start with: the server's commands and skills.
+#[tauri::command]
+async fn slash_commands(app: App<'_>) -> Res<Vec<Value>> {
+    app.slash_commands().await
+}
+
+/// The history kept on this computer: the newest rows before a place, or those after one.
+#[tauri::command]
+fn history_page(workspace_id: String, before: Option<u64>, after: Option<u64>) -> Res<Value> {
+    history::page(&workspace_id, before, after, 200)
+}
+
+#[tauri::command]
+fn proxy_status() -> Option<proxy::Status> {
+    proxy::status()
+}
+
+#[tauri::command]
+async fn proxy_start(workspace_id: String, is_shared: bool) -> Res<proxy::Status> {
+    proxy::start(&workspace_id, is_shared).await
+}
+
+#[tauri::command]
+fn proxy_stop() {
+    proxy::stop();
+}
+
+/// Saves the certificate a program needs to trust. Gives its path.
+#[tauri::command]
+fn proxy_certificate() -> Res<String> {
+    proxy::save_certificate()
+}
+
+/// See `library::Ask` for what there is.
+#[tauri::command]
+async fn library(app: App<'_>, ask: library::Ask) -> Res<Value> {
+    app.library(ask).await
+}
+
+/// Shows a file this app just saved.
+#[tauri::command]
+fn show_download(handle: AppHandle, path: String) -> Res<()> {
+    use tauri_plugin_opener::OpenerExt;
+    let path = std::path::PathBuf::from(path);
+    let is_ours = dirs::download_dir().or_else(dirs::home_dir).is_some_and(|d| path.parent() == Some(d.as_path()));
+    if !is_ours {
+        return Err("That file isn't in Downloads.".into());
+    }
+    handle.opener().reveal_item_in_dir(path).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn android_status() -> android::Status {
+    android::status()
+}
+
+/// Downloads it, then starts it: people ask for a phone, not for a download.
+#[tauri::command]
+async fn android_get(app: App<'_>) -> Res<()> {
+    android::get().await?;
+    android::start(app.client()).await
+}
+
+#[tauri::command]
+async fn android_start(app: App<'_>) -> Res<()> {
+    android::start(app.client()).await
+}
+
+#[tauri::command]
+fn android_cancel() {
+    android::cancel();
+}
+
+#[tauri::command]
+async fn android_stop() {
+    android::stop().await;
+}
+
+#[tauri::command]
+async fn android_reset() -> Res<()> {
+    android::reset().await
+}
+
+#[tauri::command]
+async fn android_remove() -> Res<()> {
+    android::remove().await
+}
+
+/// Tries again to let agents use it.
+#[tauri::command]
+async fn android_connect(app: App<'_>) -> Res<()> {
+    android::connect_agents(app.client()).await;
+    Ok(())
+}
+
+/// The one screen being shown, by the id the page made up for it.
+#[derive(Default)]
+struct Phone(std::sync::Mutex<Option<(String, tokio::sync::mpsc::UnboundedSender<android::Input>)>>);
+
+#[tauri::command]
+async fn android_watch(phone: State<'_, Phone>, id: String, on_view: tauri::ipc::Channel<android::View>) -> Res<()> {
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    *phone.0.lock().unwrap_or_else(|e| e.into_inner()) = Some((id, tx));
+    tokio::spawn(android::watch(rx, move |v| on_view.send(v).is_ok()));
+    Ok(())
+}
+
+#[tauri::command]
+fn android_unwatch(phone: State<'_, Phone>, id: String) {
+    let mut now = phone.0.lock().unwrap_or_else(|e| e.into_inner());
+    if now.as_ref().is_some_and(|(shown, _)| *shown == id) {
+        *now = None;
+    }
+}
+
+#[tauri::command]
+fn android_input(phone: State<'_, Phone>, input: android::Input) {
+    let input = match input {
+        android::Input::Paste => match arboard::Clipboard::new().and_then(|mut c| c.get_text()) {
+            Ok(text) => android::Input::Text { text },
+            Err(_) => return,
+        },
+        other => other,
+    };
+    if let Some((_, tx)) = phone.0.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+        let _ = tx.send(input);
+    }
+}
+
+/// Lets the person pick an app to install. False when they cancel.
+#[tauri::command]
+async fn android_install(handle: AppHandle) -> Res<bool> {
+    use tauri_plugin_dialog::DialogExt;
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    handle.dialog().file().set_title("Choose an Android app").add_filter("Android apps", &["apk", "apks", "xapk", "apkm"]).pick_file(move |f| {
+        let _ = tx.send(f);
+    });
+    let Some(file) = rx.await.ok().flatten().and_then(|f| f.into_path().ok()) else { return Ok(false) };
+    android::install(&file).await?;
+    Ok(true)
+}
+
+/// An app dropped on the screen: its bytes, with the file's name in a header.
+#[tauri::command]
+async fn android_install_dropped(request: tauri::ipc::Request<'_>) -> Res<()> {
+    let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else { return Err("This file couldn't be read.".into()) };
+    let kind = request.headers().get("kind").and_then(|v| v.to_str().ok()).unwrap_or("");
+    if !matches!(kind, "apk" | "apks" | "xapk" | "apkm") {
+        return Err("Drop an .apk, .apks or .xapk file.".into());
+    }
+    let file = std::env::temp_dir().join(format!("strobes-{}.{kind}", uuid::Uuid::new_v4()));
+    tokio::fs::write(&file, bytes).await.map_err(|e| e.to_string())?;
+    let done = android::install(&file).await;
+    let _ = tokio::fs::remove_file(&file).await;
+    done
 }
 
 #[tauri::command]
@@ -548,8 +714,12 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             app.manage(Watching::default());
+            app.manage(Phone::default());
             let sink = Arc::new(Window(app.handle().clone()));
-            app.manage(Arc::new(Backend::new(sink)));
+            let backend = Arc::new(Backend::new(sink));
+            app.manage(backend.clone());
+            tauri::async_runtime::spawn(recorder::watch_all());
+            android::offer_to_agents(move || backend.client());
             // The user's MCP servers, offered to the agent as in the terminal.
             tauri::async_runtime::spawn(async { strobes_core::mcp::start_all() });
             Ok(())
@@ -616,6 +786,27 @@ pub fn run() {
             browser_input,
             browser_show,
             browser_close,
+            library,
+            history_page,
+            proxy_status,
+            proxy_start,
+            proxy_stop,
+            proxy_certificate,
+            slash_commands,
+            show_download,
+            android_status,
+            android_get,
+            android_start,
+            android_cancel,
+            android_stop,
+            android_reset,
+            android_remove,
+            android_connect,
+            android_watch,
+            android_unwatch,
+            android_input,
+            android_install,
+            android_install_dropped,
             mcp_list,
             mcp_add,
             mcp_add_json,
@@ -653,7 +844,7 @@ pub fn run() {
                 // Results on their way to the workspace still arrive.
                 tauri::async_runtime::block_on(strobes_core::wsync::finish(std::time::Duration::from_secs(5)));
                 app.state::<Arc<Backend>>().chats.detach_all();
-                tauri::async_runtime::block_on(browsers::close_started());
+                tauri::async_runtime::block_on(async { tokio::join!(browsers::close_started(), android::stop()) });
                 std::thread::sleep(std::time::Duration::from_millis(200));
             }
             _ => {}

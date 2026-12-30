@@ -1,6 +1,6 @@
 /** The app's own small controls: buttons, tooltips, menus, dialogs, icons of state. */
 
-import { Checkmark, CheckmarkOutline, CircleDash, ErrorFilled, StopOutline, WarningAltFilled } from '@carbon/icons-react';
+import { Checkmark, CheckmarkOutline, ChevronLeft, ChevronRight, CircleDash, ErrorFilled, StopOutline, WarningAltFilled } from '@carbon/icons-react';
 import { AnimatePresence, motion } from 'motion/react';
 import React, { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
@@ -411,3 +411,45 @@ export const Segments = <T extends string>({ label, value, options, onChange }: 
         </div>
     );
 };
+
+// ---- Pages of a list ----
+
+const PAGE = 50;
+
+export interface Paged<T> {
+    rows: T[];
+    pager: React.ReactNode;
+}
+
+/** One page of `all` at a time. Goes to the page of what is picked, wherever that
+ *  was done; `picked` is its id, as rows are new objects each time they are read. */
+export function usePages<T>(all: T[], idOf: (row: T) => unknown, picked: unknown, resetOn: unknown): Paged<T> {
+    const [at, setAt] = useState(0);
+    const last = Math.max(0, Math.ceil(all.length / PAGE) - 1);
+    const page = Math.min(at, last);
+    const known = useRef<{ picked: unknown; on: unknown }>({ picked: null, on: resetOn });
+    const place = picked === null || picked === undefined ? -1 : all.findIndex((r) => idOf(r) === picked);
+    useEffect(() => {
+        const was = known.current;
+        // Not there yet: looked for again once the list has it.
+        known.current = { picked: place >= 0 ? picked : was.picked, on: resetOn };
+        if (was.on !== resetOn) setAt(0);
+        else if (was.picked !== picked && place >= 0) setAt(Math.floor(place / PAGE));
+    }, [picked, place, resetOn]);
+    const from = page * PAGE;
+    const list = useRef<HTMLElement>(null);
+    const go = (to: number) => {
+        setAt(to);
+        list.current?.parentElement?.querySelector('.scroll')?.scrollTo({ top: 0 });
+    };
+    return {
+        rows: all.slice(from, from + PAGE),
+        pager: all.length > PAGE && (
+            <nav ref={list} className="pager" aria-label="Pages">
+                <span>{(from + 1).toLocaleString()}–{Math.min(all.length, from + PAGE).toLocaleString()} of {all.length.toLocaleString()}</span>
+                <IconButton label="Previous page" side="top" disabled={page === 0} onClick={() => go(page - 1)}><ChevronLeft size={16} /></IconButton>
+                <IconButton label="Next page" side="top" disabled={page === last} onClick={() => go(page + 1)}><ChevronRight size={16} /></IconButton>
+            </nav>
+        ),
+    };
+}

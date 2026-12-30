@@ -36,10 +36,24 @@ url = "2"
 uuid = { version = "1", features = ["v4"] }
 base64 = "0.22"
 futures-util = "0.3"
-reqwest = { version = "0.12", features = ["json"] }
+reqwest = { version = "0.12", features = ["json", "stream"] }
 tokio-tungstenite = { version = "0.24", features = ["native-tls"] }
 arboard = { version = "3.7.0", default-features = false }
 regex = "1.13.2"
+rsa = "0.9"
+sha2 = "0.11.0"
+flate2 = "1.1.9"
+tar = "0.4.46"
+zip = { version = "9", default-features = false, features = ["deflate"] }
+jpeg-encoder = "0.7"
+fs4 = "0.13"
+hudsucker = { version = "0.25", default-features = false, features = ["rcgen-ca"] }
+hyper-rustls = { version = "0.27", default-features = false, features = ["http1", "ring", "tls12"] }
+http-body-util = "0.1"
+time = { version = "0.3", features = ["formatting", "macros"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = "0.6"
@@ -49,6 +63,10 @@ objc2-user-notifications = "0.3"
 
 [target.'cfg(not(target_os = "macos"))'.dependencies]
 tauri-plugin-notification = "2"
+
+# Making a key takes many seconds otherwise.
+[profile.dev.package.num-bigint-dig]
+opt-level = 3
 
 [profile.release]
 opt-level = 2
