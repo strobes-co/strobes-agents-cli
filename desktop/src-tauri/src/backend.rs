@@ -4,13 +4,14 @@
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 use strobes_core::api::ApiClient;
 use strobes_core::auth::{DeviceLogin, Poll};
 use strobes_core::config::{Config, Profile};
 use strobes_core::pulse::{self, ConnectOptions, PulseHandle};
-use strobes_core::{local_models, model_servers, jobs, pack, wsync};
+use strobes_core::{local_models, local_work, model_servers, jobs, pack, wsync};
 use tokio::sync::mpsc;
 
 use crate::chats::{Chats, Sink, Target};
@@ -70,6 +71,7 @@ pub struct Backend {
     serving: Mutex<Option<(Profile, Arc<local_models::Serving>)>>,
     login: Mutex<Option<DeviceLogin>>,
     pub chats: Arc<Chats>,
+    has_workflow: AtomicBool,
     /// One upload at a time: each looks for a free name first.
     uploading: tokio::sync::Mutex<()>,
 }
@@ -240,7 +242,7 @@ impl Backend {
     }
 
     pub fn with_profile(sink: Arc<dyn Sink>, name: String, profile: Profile) -> Self {
-        Self { active: RwLock::new(Active::new(name, profile)), serving: Mutex::new(None), login: Mutex::new(None), chats: Chats::new(sink), uploading: Default::default() }
+        Self { active: RwLock::new(Active::new(name, profile)), serving: Mutex::new(None), login: Mutex::new(None), chats: Chats::new(sink), has_workflow: AtomicBool::new(false), uploading: Default::default() }
     }
 
     fn profile(&self) -> Profile {
@@ -633,6 +635,28 @@ impl Backend {
             .ok_or_else(|| "The connection was lost. Send it again.".into())
     }
 
+    /// On this computer: the server starts its tasks, and `follow` connects them.
+    pub async fn start_workflow(&self, workspace_id: &str, slug: &str, name: &str, variables: &Value) -> Res<Value> {
+        let workspace_id = uuid(workspace_id)?;
+        let started = local_work::start(&*self.api()?, &workspace_id, slug, variables).await.map_err(text)?;
+        self.has_workflow.store(true, Ordering::Relaxed);
+        if let Some(setup) = started["setupThreadId"].as_str() {
+            // It waits for this one, which may be going on already.
+            if !matches!(started["setupStatus"].as_str(), Some("queued" | "running" | "interrupted")) {
+                self.send_message(&workspace_id, setup, "Workspace Setup", &local_work::setup_message(name, &started, variables), None, None).await?;
+            }
+        }
+        Ok(started)
+    }
+
+    /// The tasks of workflows that run here, and that this computer is there.
+    pub async fn local_work(&self, is_leaving: bool) -> anyhow::Result<Value> {
+        let api = self.api().map_err(|e| anyhow::anyhow!(e))?;
+        let found = local_work::look(&api, is_leaving).await?;
+        self.has_workflow.store(found["workflows"].as_u64().unwrap_or(0) > 0, Ordering::Relaxed);
+        Ok(found)
+    }
+
     pub async fn run_here(&self, workspace_id: &str, thread_id: &str, title: &str) -> Res<()> {
         let (profile, workspace_id) = (self.profile(), uuid(workspace_id)?);
         jobs::allow_thread(thread_id);
@@ -842,9 +866,14 @@ impl Backend {
 
     // ---- Commands on this machine ----
 
+    pub fn has_workflow(&self) -> bool {
+        self.has_workflow.load(Ordering::Relaxed)
+    }
+
     /// Tasks or commands go on here that quitting would end.
     pub fn is_busy(&self) -> bool {
-        !self.chats.attached().is_empty() || jobs::list().iter().any(|j| j.running())
+        // Between two tasks of a workflow nothing is attached.
+        self.has_workflow.load(Ordering::Relaxed) || !self.chats.attached().is_empty() || jobs::list().iter().any(|j| j.running())
     }
 
     pub fn jobs(&self) -> Vec<Job> {

@@ -1,6 +1,6 @@
 /** Hands work to another agent on this computer. */
 
-import { ChevronDown, FolderDetails, Launch } from '@carbon/icons-react';
+import { ChevronDown, Earth, FolderDetails, Launch } from '@carbon/icons-react';
 import React, { useEffect, useState } from 'react';
 import { api, type HandoffApp } from '../api';
 import { Menu, Spinner } from './kit';
@@ -31,7 +31,6 @@ export const OpenTaskIn: React.FC<{ workspaceId: string; threadId: string; title
     const { say, fail } = useToasts();
     const apps = useApps();
     const [busy, setBusy] = useState(false);
-    if (apps.length === 0) return null;
     const open = async (id: string) => {
         if (busy) return;
         setBusy(true);
@@ -44,8 +43,11 @@ export const OpenTaskIn: React.FC<{ workspaceId: string; threadId: string; title
             align="end"
             className="menu-btn--line"
             trigger={<>{busy ? <Spinner size={14} /> : <Launch size={16} />}Open in<ChevronDown size={16} /></>}
-            note="It gets a record of this task. Secrets are left out where they can be recognised, but some may remain."
-            groups={[{ label: 'Continue this task in', options: apps.map(option), onPick: (id: string) => void open(id) }]}
+            note={apps.length > 0 ? 'Another app gets a record of this task. Secrets are left out where they can be recognised, but some may remain.' : undefined}
+            groups={[
+                { options: [{ value: 'web', label: 'Strobes on the web', icon: <Earth size={16} /> }], onPick: () => void api.openTaskOnWeb(threadId).catch(fail) },
+                { label: 'Continue this task in', options: apps.map(option), onPick: (id: string) => void open(id) },
+            ]}
         />
     );
 };

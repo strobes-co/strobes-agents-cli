@@ -1015,6 +1015,7 @@ body:has(.palette) #root { filter: blur(12px); }
 .running { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 12px 8px; width: 100%; margin-top: 12px; padding: 12px 16px; text-align: start; background: var(--layer); border: 1px solid var(--line); }
 .running:hover { background: var(--hover); }
 .running small { display: block; margin-top: 4px; color: var(--text-2); }
+.panel__fact { padding: 0 16px 12px; color: var(--text-2); }
 .running__bar { grid-column: 1 / -1; height: 4px; background: var(--line-2); }
 .running__bar i { display: block; height: 100%; background: var(--cds-border-interactive); transform-origin: left; }
 [dir='rtl'] .running__bar i { transform-origin: right; }

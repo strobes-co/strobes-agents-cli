@@ -285,7 +285,8 @@ impl Chats {
         }
         // Commands run in this workspace's mirror, which wsync keeps in step.
         let mirror: PathBuf = wsync::mirror_dir(t.workspace_id);
-        std::fs::create_dir_all(&mirror)?;
+        // Agents write there without looking whether it is there.
+        std::fs::create_dir_all(mirror.join("docs"))?;
         local::bind_sandbox(t.thread_id, mirror);
 
         let profile = Profile { workspace_id: Some(t.workspace_id.to_string()), ..t.profile.clone() };

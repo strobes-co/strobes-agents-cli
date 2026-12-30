@@ -11,6 +11,7 @@ pub mod hooks;
 pub mod jobs;
 pub mod local;
 pub mod local_models;
+pub mod local_work;
 pub mod model_servers;
 pub mod mcp;
 pub mod mcp_auth;

@@ -275,7 +275,7 @@ pub async fn find() -> Vec<LocalModel> {
 // ---- Who we are ----
 
 /// One for this computer, made once.
-fn device() -> String {
+pub(crate) fn device() -> String {
     let file = config::config_dir().join("device-id");
     if let Ok(id) = std::fs::read_to_string(&file) {
         if let Ok(id) = uuid::Uuid::parse_str(id.trim()) {

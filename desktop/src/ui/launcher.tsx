@@ -125,7 +125,7 @@ const LaunchForm: React.FC<LaunchProps> = ({ launch, workspaces, onStarted, onCl
                 // Agents keep to it in every task here. An older server can't be told.
                 if (wantsTarget) await api.changeWorkspace(id, { scope: `In scope: ${target.trim()}` }).catch(() => undefined);
             }
-            await api.runTemplate(id, template.slug, Object.fromEntries(asked.map((v) => [v, (isTarget(v) ? target : values[v]).trim()])));
+            await api.runTemplate(id, template.slug, template.name, Object.fromEntries(asked.map((v) => [v, (isTarget(v) ? target : values[v]).trim()])));
             onStarted(id, template);
         } catch (err) {
             setError(errorText(err));
@@ -184,7 +184,7 @@ const LaunchForm: React.FC<LaunchProps> = ({ launch, workspaces, onStarted, onCl
                     </div>
                 )}
                 <div className="launch__foot">
-                    <small>{template ? `${template.phaseCount} ${template.phaseCount === 1 ? 'phase' : 'phases'}, in Strobes’ cloud. ` : ''}Uses credits.</small>
+                    <small>{template ? `${template.phaseCount} ${template.phaseCount === 1 ? 'phase' : 'phases'}. ` : ''}Runs on this computer, while Strobes is open. Uses credits.</small>
                     <Button look="line" onClick={onClose} disabled={busy}>Cancel</Button>
                     <Button look="solid" type="submit" disabled={busy || !family}>{busy ? 'Starting' : 'Start'}</Button>
                 </div>

@@ -46,7 +46,10 @@ pub enum Ask {
     Template { slug: String },
     SaveTemplate { spec: Value, overwrite: Option<String> },
     DeleteTemplate { slug: String },
-    RunTemplate { workspace_id: String, slug: String, variables: Value },
+    /// `name` is what the setup of a new workspace is told it is for.
+    RunTemplate { workspace_id: String, slug: String, name: String, variables: Value },
+    /// Starts what waits for the setup of a workspace without it.
+    SkipSetup { workspace_id: String },
     Agents,
 
     WorkspaceSettings { workspace_id: String },
@@ -185,17 +188,10 @@ impl Backend {
                 let query = "mutation($s: String!) { deleteCustomWorkflowTemplate(templateSlug: $s) { success } }";
                 self.graphql(query, json!({"s": slug(&s)?})).await
             }
-            Ask::RunTemplate { workspace_id, slug: s, variables } => {
-                // While a workspace is being set up, what is started in it only waits.
-                // Starting something says that it is ready.
-                let ready = "mutation($w: UUID!) { skipWorkspaceSetup(workspaceId: $w) { success } }";
-                if let Err(e) = self.graphql(ready, json!({"w": uuid(&workspace_id)?})).await {
-                    if !e.contains("not in initializing state") {
-                        return Err(e);
-                    }
-                }
-                let query = "mutation($w: UUID!, $s: String!, $v: GenericScalar!) { attachWorkflowTemplate(workspaceId: $w, templateSlug: $s, variables: $v) { workflow { workflowId status } } }";
-                self.graphql(query, json!({"w": uuid(&workspace_id)?, "s": s, "v": variables})).await
+            Ask::RunTemplate { workspace_id, slug: s, name, variables } => self.start_workflow(&workspace_id, slug(&s)?, &name, &variables).await,
+            Ask::SkipSetup { workspace_id } => {
+                let query = "mutation($w: UUID!) { skipWorkspaceSetup(workspaceId: $w) { success } }";
+                self.graphql(query, json!({"w": uuid(&workspace_id)?})).await
             }
             Ask::Agents => Ok(self.cli("GET", "/cli/agents/", None).await?["agents"].take()),
 

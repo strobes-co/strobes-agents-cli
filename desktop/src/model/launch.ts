@@ -120,5 +120,13 @@ export const isTarget = (variable: string): boolean => variable === 'target' || 
 /** By phases: the server counts the tasks only of those it has come to. */
 export const phasesDone = (phases: { status: string }[]): number => phases.filter((p) => p.status === 'completed' || p.status === 'skipped').length;
 
+/** Said for a workflow that hasn't begun its first phase, or isn't at one now. */
+export function workflowNow(w: { status: string; isAway?: boolean; setupThreadId?: string; setupStatus?: string }): string | null {
+    if (w.status === 'pending') return w.setupThreadId ? (isSetupGoing(w.setupStatus) ? 'Setting up the workspace first' : 'Waiting for the workspace to be set up') : 'Waiting to start';
+    if (w.status === 'paused') return w.isAway ? 'Paused while this computer was away' : 'Paused';
+    return null;
+}
+export const isSetupGoing = (status?: string): boolean => ['queued', 'running', 'interrupted'].includes(status ?? '');
+
 const OVER = ['completed', 'failed', 'cancelled'];
 export const isOver = (status: string): boolean => OVER.includes(status);

@@ -34,6 +34,12 @@ struct Server {
     hiccups: Mutex<u32>,
     /// Milliseconds the list of runs takes.
     slow_runs: Mutex<u64>,
+    /// What runs here, as the server says; none on one before that.
+    local_work: Mutex<Option<Value>>,
+    /// What starting a workflow answers.
+    workflow: Mutex<Value>,
+    /// Bodies sent with requests that have one.
+    bodies: Mutex<Vec<(String, Value)>>,
     /// The opening request of each connection.
     connects: Mutex<Vec<String>>,
 }
@@ -87,8 +93,16 @@ impl Server {
         let mut parts = line.split(' ');
         let (method, path) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""));
         self.requests.lock().unwrap().push(format!("{method} {path}"));
+        let is_old = path.contains("/local-work/") && self.local_work.lock().unwrap().is_none();
+        if let Some(Ok(sent)) = String::from_utf8_lossy(&buf[..n]).split_once("\r\n\r\n").map(|(_, b)| serde_json::from_str(b)) {
+            self.bodies.lock().unwrap().push((path.to_string(), sent));
+        }
         let body = if path.contains("/threads/create/") {
             json!({"id": self.new_thread})
+        } else if path.contains("/local-work/") {
+            json!(*self.local_work.lock().unwrap())
+        } else if path.ends_with("/workflow/") {
+            self.workflow.lock().unwrap().clone()
         } else if path.contains("/approvals/") {
             json!(*self.approvals.lock().unwrap())
         } else if path.contains("/files/?") {
@@ -116,7 +130,7 @@ impl Server {
             *left = left.saturating_sub(1);
             is_one
         };
-        let status = if hiccup { "503 Service Unavailable" } else if path.contains("/cancel/") && self.refuses.lock().unwrap().iter().any(|r| path.contains(r)) { "409 Conflict" } else { "200 OK" };
+        let status = if is_old { "404 Not Found" } else if hiccup { "503 Service Unavailable" } else if path.contains("/cancel/") && self.refuses.lock().unwrap().iter().any(|r| path.contains(r)) { "409 Conflict" } else { "200 OK" };
         let _ = stream
             .write_all(format!("HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}", body.len()).as_bytes())
             .await;
@@ -217,6 +231,58 @@ async fn a_started_task_runs_here_in_its_workspace() {
     assert!(shown.iter().any(|l| l.contains(&ws)), "{shown:?}");
     let hello = ChatEvent::Text { thinking: false, task_id: None, text: "Hello".into() };
     assert!(log.events.lock().unwrap().contains(&hello));
+}
+
+/// Its tasks are begun by the server; their commands run here, and stopping one
+/// is not undone by its workflow.
+#[tokio::test]
+async fn a_workflow_runs_here_after_the_setup() {
+    let (setup, task, ws, run) = (id(), id(), id(), id());
+    let server = Server {
+        local_work: Mutex::new(Some(json!({"workflows": 0, "threads": []}))),
+        workflow: Mutex::new(json!({"workflowId": "f", "status": "pending", "setupThreadId": setup, "setupStatus": "idle"})),
+        ..Default::default()
+    };
+    let (server, base) = server.start().await;
+    let (app, _) = backend(&base);
+    app.start_workflow(&ws, "web-app-pentest-fast", "Web App Pentest", &json!({"target": "https://a.example.com"})).await.unwrap();
+    let sent = server.bodies.lock().unwrap().clone();
+    let (_, started) = sent.iter().find(|(p, _)| p.ends_with("/workflow/")).expect("started");
+    assert_eq!((&started["template_slug"], &started["variables"]["target"]), (&json!("web-app-pentest-fast"), &json!("https://a.example.com")));
+    assert!(uuid::Uuid::parse_str(started["device"].as_str().unwrap()).is_ok(), "says which computer");
+    until("the setup was begun", || !server.sent("send_message").is_empty()).await;
+    assert!(server.sent("send_message")[0]["text"].as_str().unwrap().contains("https://a.example.com"));
+    assert!(app.chats.is_attached(&setup));
+
+    // The setup is done, and the server begins the first task.
+    server.on_connect.lock().unwrap().push(local("echo HERE"));
+    *server.local_work.lock().unwrap() = Some(json!({"workflows": 1, "threads": [{"thread_id": task, "run_id": run, "workspace_id": ws, "title": "Task: Recon"}]}));
+    let mut seen = Default::default();
+    strobes_desktop::follow::look(&app, &mut seen).await;
+    assert!(app.chats.is_attached(&task) && app.is_busy());
+    until("its command ran here", || !server.sent("tool.local_result").is_empty()).await;
+    app.stop_task(&ws, &task).await.unwrap();
+    strobes_desktop::follow::look(&app, &mut seen).await;
+    assert!(!app.chats.is_attached(&task), "a stopped task stays stopped");
+    // Tried again by the workflow: another run.
+    server.local_work.lock().unwrap().as_mut().unwrap()["threads"][0]["run_id"] = json!(id());
+    strobes_desktop::follow::look(&app, &mut seen).await;
+    assert!(app.chats.is_attached(&task));
+    // Between tasks it still goes on.
+    app.chats.detach_all();
+    assert!(app.is_busy());
+    app.local_work(true).await.unwrap();
+    assert_eq!(server.bodies.lock().unwrap().last().unwrap().1["leaving"], true);
+}
+
+/// Never in the cloud instead, without a word.
+#[tokio::test]
+async fn a_server_without_local_workflows_starts_none() {
+    let (server, base) = Server::default().start().await;
+    let (app, _) = backend(&base);
+    let why = app.start_workflow(&id(), "x", "X", &json!({})).await.unwrap_err();
+    assert!(why.contains("needs an update"), "{why}");
+    assert!(!server.requests.lock().unwrap().iter().any(|r| r.ends_with("/workflow/")));
 }
 
 /// Looking at a task, and deciding something for it, must leave its commands

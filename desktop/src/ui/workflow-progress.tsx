@@ -4,7 +4,7 @@ import { ChevronRight } from '@carbon/icons-react';
 import { motion } from 'motion/react';
 import React from 'react';
 import type { Workflow } from '../api';
-import { phasesDone } from '../model/launch';
+import { phasesDone, workflowNow } from '../model/launch';
 import { spoken } from '../model/library';
 import { useTemplates } from './launcher';
 import { slide } from './motion';
@@ -19,11 +19,10 @@ export const WorkflowProgress: React.FC<{ workflow: Workflow; onOpen: () => void
     const name = useWorkflowName(workflow.templateSlug);
     const phases = [...workflow.phases].sort((a, b) => a.order - b.order);
     const at = phases.findIndex((p) => p.status === 'running' || p.status === 'in_progress');
-    const { status } = workflow;
-    const now = status === 'paused' ? 'Paused' : status === 'pending' ? 'Waiting to start' : at < 0 ? 'Getting ready' : `Phase ${at + 1} of ${phases.length}: ${phases[at].phaseName}`;
+    const now = workflowNow(workflow) ?? (at < 0 ? 'Getting ready' : `Phase ${at + 1} of ${phases.length}: ${phases[at].phaseName}`);
     return (
         <button type="button" className="running" onClick={onOpen}>
-            <span><strong>{name}</strong><small>{now}</small></span>
+            <span><strong>{name}</strong><small>{now}{workflow.runsOn === 'computer' && ' · On this computer'}</small></span>
             <ChevronRight size={16} />
             <span className="running__bar"><motion.i initial={false} animate={{ scaleX: phases.length ? phasesDone(phases) / phases.length : 0 }} transition={slide} /></span>
         </button>

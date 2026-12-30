@@ -435,7 +435,7 @@ on your machine. Type `/` for commands and `?` for shortcuts.
 | `/evidence <ev-id>…` | The request and response behind an `ev-…` id the agent cites |
 | `/memory` · `search` · `add` · `rm` | Workspace memory (start a message with `#` to save a note) |
 | `/creds <NAME> KEY=VALUE…` | Hand the agent a credential as `NAME_KEY` env vars, kept out of history (`/creds aws <id>` for stored ones) |
-| `/background <prompt>` · `/runs` | Run a prompt in the cloud on this chat and keep going · list or cancel runs |
+| `/runs` | List or cancel runs |
 | `/schedule` · `add daily 09:00 <prompt>` | Recurring runs: list, add, `pause`/`resume`/`run`/`rm` |
 | `/report` · `new [csv\|threat\|cve]` · `get <name>` | Workspace reports |
 | `/fork [title]` · `/share` | Branch this chat · copy a link for a teammate |
@@ -574,17 +574,18 @@ the footer shows this chat's total credits. `/status` has the full breakdown.
 
 ## Workflows (`strobes workflow`)
 
-Workflows are multi-phase, multi-agent security playbooks that run **entirely on
-the Strobes cloud**. The CLI does not orchestrate anything locally — it attaches
-a workflow *template* to a workspace, tells the cloud to run it, then acts as a
-live client: a TUI that streams every running task's output in real time and
-lets you pause / resume / restart / cancel the run.
+Workflows take agents through a whole job, phase by phase. The server starts one
+task after another; **their commands, browsers and files are on this computer**,
+as with a chat. In a new workspace, the task that sets it up is finished first.
+
+Something here has to stay open: this view or the desktop app, whichever you like.
+Without either, the server pauses the workflow, and goes on with it when one is back.
 
 ```bash
 # See the templates your org has (built-in + custom:)
 strobes workflow templates
 
-# Attach a template to a workspace, start it in the cloud, and open the
+# Attach a template to a workspace, start it here, and open the
 # live streaming TUI. Prompts for the workspace and any required variables.
 strobes workflow attach --template web-pentest -v TARGET=https://example.com
 
@@ -614,7 +615,7 @@ strobes workflow status --workspace <workspace-id>
 | Command | What it does |
 |---------|--------------|
 | `strobes workflow templates` | List available templates (built-in and `custom:`) |
-| `strobes workflow attach [--workspace W] [--template SLUG] [-v K=V…] [--no-watch]` | Attach a template, start it in the cloud, open the live TUI |
+| `strobes workflow attach [--workspace W] [--template SLUG] [-v K=V…] [--no-watch]` | Attach a template, start it on this computer, open the live TUI |
 | `strobes workflow watch [--workspace W]` | Open the live streaming TUI for a running workflow |
 | `strobes workflow status [--workspace W]` | Print the current workflow status |
 | `strobes workflow pause \| resume \| cancel [--workspace W]` | Control a running workflow |
@@ -656,7 +657,7 @@ src/
   markdown.rs       Markdown → ratatui Line renderer (headings, tables, code blocks)
   picker.rs         full-screen list selector widget
   app.rs            Ratatui chat app: transcript, overlays, slash popup, input, status
-  remote_wf_tui.rs  Live cloud-workflow TUI: phase/task tree + per-task pulse
+  remote_wf_tui.rs  Live workflow TUI: phase/task tree + per-task pulse
                     streaming (● live) + pause/resume/restart/detach controls
 
 desktop/            the desktop app: Tauri (src-tauri/) and React (src/)
@@ -675,7 +676,7 @@ cargo test                      # unit tests, and the file sync
 (cd desktop && npm test && cd src-tauri && cargo test)   # the desktop app
 cargo run -- chat
 cargo run -- ci sca .           # SCA scan of this repo
-cargo run -- workflow templates       # list cloud workflow templates
+cargo run -- workflow templates       # list workflow templates
 ```
 
 Pushing a `v*` tag releases the terminal client and the desktop app for every

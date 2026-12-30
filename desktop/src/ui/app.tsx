@@ -358,7 +358,7 @@ const Main: React.FC<{ session: Session; onSession: (s: Session) => void; onAddP
         go(ws);
         window.dispatchEvent(new Event(STARTED));
         show('workflow');
-        say(`${template.name} is running`);
+        say(`${template.name} is starting`);
         void load();
     }, [go, show, say, load]);
     const onScreen = page.kind === 'task' ? page.id : null;

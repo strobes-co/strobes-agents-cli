@@ -10,6 +10,7 @@ pub mod android;
 pub mod backend;
 pub mod browsers;
 pub mod chats;
+pub mod follow;
 pub mod handoff;
 pub mod history;
 pub mod library;
@@ -210,6 +211,12 @@ async fn run_here(app: App<'_>, workspace_id: String, thread_id: String, title: 
 #[tauri::command]
 fn attached(app: App<'_>) -> Vec<String> {
     app.chats.attached()
+}
+
+/// In a terminal on this computer, rather than on another one.
+#[tauri::command]
+fn runs_beside(thread_id: String) -> bool {
+    strobes_core::pulse::runs_beside(&thread_id)
 }
 
 #[tauri::command]
@@ -801,6 +808,7 @@ pub fn run() {
             app.manage(Attention::default());
             let handle = app.handle().clone();
             notify::listen(move |place, said| follow(&handle, place, said));
+            tauri::async_runtime::spawn(follow::follow(backend.clone()));
             tauri::async_runtime::spawn(watcher::watch(backend.clone(), sink));
             tauri::async_runtime::spawn(recorder::watch_all());
             // Tasks started earlier may be on a model here.
@@ -844,6 +852,7 @@ pub fn run() {
             send_message,
             run_here,
             attached,
+            runs_beside,
             stop_task,
             decide_approval,
             task_on_screen,
@@ -936,6 +945,12 @@ pub fn run() {
                 app.webview_windows().values().for_each(|w| {
                     let _ = w.hide();
                 });
+                // First, so that no command that ends now is taken for a result.
+                let backend = app.state::<Arc<Backend>>().inner().clone();
+                if backend.has_workflow() {
+                    // A timer can only be made inside the runtime.
+                    let _ = tauri::async_runtime::block_on(async { tokio::time::timeout(std::time::Duration::from_secs(6), backend.local_work(true)).await });
+                }
                 strobes_core::jobs::kill_all_and_wait();
                 // Results on their way to the workspace still arrive.
                 tauri::async_runtime::block_on(strobes_core::wsync::finish(std::time::Duration::from_secs(5)));

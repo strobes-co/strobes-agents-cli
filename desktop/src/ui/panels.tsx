@@ -6,7 +6,7 @@ import {
 import { AnimatePresence, LayoutGroup, motion } from 'motion/react';
 import React, { useEffect, useRef, useState } from 'react';
 import { api, type AndroidStatus, type BrowserInfo, type FileEntry, type Job, type Script } from '../api';
-import { duration, isOpen, shortAge, taskTitle, type TaskRow, type TaskState } from '../model/tasks';
+import { duration, isOpen, shortAge, stateOf, taskTitle, type TaskRow, type TaskState } from '../model/tasks';
 import { commandTitle, failureLine, languageName, stripAnsi } from '../model/tools';
 import Boundary from './boundary';
 import AndroidPanel from './android';
@@ -22,7 +22,7 @@ import { RequestActions } from './request-bar';
 import { useToasts } from './toasts';
 import { Loading } from './turns';
 import type { WorkspaceData } from './use-workspace';
-import { phasesDone } from '../model/launch';
+import { isSetupGoing, phasesDone, workflowNow } from '../model/launch';
 import { useWorkflowName } from './workflow-progress';
 
 export const VIEWS = [
@@ -159,7 +159,7 @@ const Requests: React.FC<PanelProps> = ({ workspaceId, data, onOpen }) => {
 const phaseState = (status: string): TaskState =>
     status === 'completed' ? 'done' : status === 'running' || status === 'in_progress' ? 'running' : status === 'failed' ? 'failed' : 'idle';
 
-const Workflow: React.FC<PanelProps> = ({ workspaceId, data, onWorkflows }) => {
+const Workflow: React.FC<PanelProps> = ({ workspaceId, data, onWorkflows, onOpen }) => {
     const { fail } = useToasts();
     const [busy, setBusy] = useState(false);
     const [ask, setAsk] = useState<Ask | null>(null);
@@ -179,6 +179,11 @@ const Workflow: React.FC<PanelProps> = ({ workspaceId, data, onWorkflows }) => {
         await api.workflowAction(workspaceId, action).then(data.refresh, fail);
         setBusy(false);
     };
+    const skip = async () => {
+        setBusy(true);
+        await api.skipSetup(workspaceId).then(data.refresh, fail);
+        setBusy(false);
+    };
     const { status } = workflow;
     const [done, total] = [phasesDone(workflow.phases), workflow.phases.length];
     return (
@@ -187,12 +192,19 @@ const Workflow: React.FC<PanelProps> = ({ workspaceId, data, onWorkflows }) => {
                 <p>{name}<span>{done} of {total} phases</span></p>
                 <div><motion.i initial={false} animate={{ scaleX: total ? done / total : 0 }} transition={slide} /></div>
             </div>
+            <p className="panel__fact">{[workflow.runsOn === 'cloud' ? 'Runs in Strobes’ cloud' : workflow.runsOn && 'Runs on this computer', workflowNow(workflow)].filter(Boolean).join('. ')}</p>
+            {workflow.setupThreadId && (
+                <button type="button" className="row" onClick={() => onOpen(workflow.setupThreadId!)}>
+                    <StateMark state={workflow.setupStatus === 'interrupted' ? 'waiting' : isSetupGoing(workflow.setupStatus) ? 'running' : stateOf(workflow.setupStatus ?? '')} /><span className="row__title">Set up the workspace</span>
+                </button>
+            )}
             {[...workflow.phases].sort((a, b) => a.order - b.order).map((p) => (
                 <div key={p.phaseKey} className="row"><StateMark state={phaseState(p.status)} /><span className="row__title">{p.phaseName}</span></div>
             ))}
             {['completed', 'failed', 'cancelled'].includes(status) && <div className="actions"><Button look="line" onClick={onWorkflows}>Start another</Button></div>}
             {!['completed', 'failed', 'cancelled'].includes(status) && (
                 <div className="actions">
+                    {workflow.setupThreadId && !isSetupGoing(workflow.setupStatus) && <Button look="line" disabled={busy} onClick={() => void skip()}>Start without setup</Button>}
                     {status === 'running' && <Button look="line" disabled={busy} onClick={() => void act('pause')}>Pause</Button>}
                     {status === 'paused' && <Button look="line" disabled={busy} onClick={() => void act('resume')}>Resume</Button>}
                     <Button look="line" disabled={busy} onClick={() => setAsk({ title: 'End this workflow?', body: 'Its running tasks stop. What they found so far stays.', action: 'End workflow', run: () => void act('cancel') })}>End workflow</Button>

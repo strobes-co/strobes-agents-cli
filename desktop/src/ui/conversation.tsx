@@ -61,6 +61,8 @@ interface ConversationProps {
     data: Data;
     /** This machine runs the task's commands. */
     isAttached: boolean;
+    /** By another program here. */
+    isBeside: boolean;
     pendingApprovals: Set<string>;
     otherRequests: TaskRequest[];
     onOpen: (threadId: string) => void;
@@ -70,7 +72,7 @@ interface ConversationProps {
 }
 
 const Conversation: React.FC<ConversationProps> = ({
-    workspaceId, threadId, title, state, data, isAttached, pendingApprovals, otherRequests, onOpen, onChanged, onStop, onFinding,
+    workspaceId, threadId, title, state, data, isAttached, isBeside, pendingApprovals, otherRequests, onOpen, onChanged, onStop, onFinding,
 }) => {
     const { fail } = useToasts();
     const [text, setText] = useState(() => drafts.get(threadId) ?? '');
@@ -213,7 +215,7 @@ const Conversation: React.FC<ConversationProps> = ({
                     {isRunning && !isAttached && loaded && !waitsForSaved && (
                         <motion.div key="here" className="here" initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0, transition: { ...move, delay: 0.5 } }} exit={{ opacity: 0 }}>
                             <Laptop size={16} />
-                            <p>You’re watching. Commands run where this task was started.</p>
+                            <p>{isBeside ? 'Runs on this computer, in a terminal. You’re watching.' : 'You’re watching. Commands run on the computer this task was started on.'}</p>
                             <Button look="line" disabled={isAttaching} onClick={() => void runHere()}>Run here</Button>
                         </motion.div>
                     )}

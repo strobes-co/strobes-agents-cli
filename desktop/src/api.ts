@@ -124,6 +124,13 @@ export interface Workflow {
     totalTasks: number;
     completedTasks: number;
     phases: { phaseKey: string; phaseName: string; order: number; status: string }[];
+    /** Not said by an older server. */
+    runsOn?: 'computer' | 'cloud';
+    /** Paused because its computer was away. */
+    isAway?: boolean;
+    /** The task that sets the workspace up, while this waits for it, and how that is. */
+    setupThreadId?: string;
+    setupStatus?: string;
 }
 
 export interface Model {
@@ -494,7 +501,8 @@ export const api = {
     template: (slug: string) => ask<WorkflowSpec>('template', { slug }),
     saveTemplate: (spec: WorkflowSpec, overwrite: string | null) => ask<string>('saveTemplate', { spec, overwrite }),
     deleteTemplate: (slug: string) => ask<unknown>('deleteTemplate', { slug }),
-    runTemplate: (workspaceId: string, slug: string, variables: Record<string, string>) => ask<unknown>('runTemplate', { workspaceId, slug, variables }),
+    runTemplate: (workspaceId: string, slug: string, name: string, variables: Record<string, string>) => ask<unknown>('runTemplate', { workspaceId, slug, name, variables }),
+    skipSetup: (workspaceId: string) => ask<unknown>('skipSetup', { workspaceId }),
     agents: () => ask<{ id: string; name: string; description: string }[]>('agents'),
     workspaceSettings: (workspaceId: string) => ask<WorkspaceSettings>('workspaceSettings', { workspaceId }),
     changeWorkspace: (workspaceId: string, changes: Partial<WorkspaceSettings>) => ask<WorkspaceSettings>('changeWorkspace', { workspaceId, changes }),
@@ -531,6 +539,8 @@ export const api = {
     runHere: (workspaceId: string, threadId: string, title: string) =>
         invoke<void>('run_here', { workspaceId, threadId, title }),
     attached: () => invoke<string[]>('attached'),
+    /** Its commands run in another program on this computer, such as a terminal. */
+    runsBeside: (threadId: string) => invoke<boolean>('runs_beside', { threadId }),
     stopTask: (workspaceId: string, threadId: string) => invoke<void>('stop_task', { workspaceId, threadId }),
     resumeRun: (runId: string) => invoke<void>('resume_run', { runId }),
     openTaskOnWeb: (threadId: string) => invoke<void>('open_task_on_web', { threadId }),

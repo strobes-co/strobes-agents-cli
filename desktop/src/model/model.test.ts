@@ -5,7 +5,7 @@ import type { Approval, Asset, Finding, SavedEvent, Thread } from '../api';
 import { assetName, assetType, findingsOn, sortAssets } from './assets';
 import { parsePairs, splitCommand } from './command';
 import { explain } from './errors';
-import { byPurpose, familiesOf, fits, usual, workspaceName } from './launch';
+import { workflowNow, byPurpose, familiesOf, fits, usual, workspaceName } from './launch';
 import { citeEvidence, labelOf, refsIn, toneOf, type Evidence } from './evidence';
 import { buildFeed } from './feed';
 import { groupTasks, listRequests, openState, shortAge, tasksSentence } from './tasks';
@@ -44,6 +44,12 @@ describe('starting a workflow', () => {
     it('lists them by purpose, and leaves none out', () => {
         const all = familiesOf(['red-team', 'code-remediation', 'custom:x', 'something-new', 'code-review-fast', 'code-review-deep'].map((slug) => t(slug, slug)));
         expect(byPurpose(all).map((g) => [g.label, g.families.map((f) => f.id).join()])).toEqual([['Test', 'red-team'], ['Review', 'code-review'], ['Fix', 'code-remediation'], ['Yours', 'custom:x'], ['Other', 'something-new']]);
+    });
+    it('says what a workflow waits for', () => {
+        const at = (w: object) => workflowNow({ status: 'pending', ...w });
+        expect([at({}), at({ setupThreadId: 's', setupStatus: 'running' }), at({ setupThreadId: 's', setupStatus: 'failed' }), at({ status: 'paused', isAway: true }), at({ status: 'paused' }), at({ status: 'running' })]).toEqual([
+            'Waiting to start', 'Setting up the workspace first', 'Waiting for the workspace to be set up', 'Paused while this computer was away', 'Paused', null,
+        ]);
     });
     it('names the workspace after it', () => {
         expect(workspaceName('https://app.example.com/?a=1', 'Web app')).toBe('app.example.com · Web app');

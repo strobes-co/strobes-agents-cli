@@ -2,7 +2,7 @@
 
 import { Laptop } from '@carbon/icons-react';
 import { AnimatePresence, motion } from 'motion/react';
-import React, { useMemo } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { api } from '../api';
 import { openState, stateOf, taskTitle } from '../model/tasks';
 import Conversation from './conversation';
@@ -23,6 +23,17 @@ interface TaskPageProps {
 
 const TaskPage: React.FC<TaskPageProps> = ({ workspaceId, threadId, data, isAttached, onOpen, onFinding }) => {
     const { fail } = useToasts();
+    const [isBeside, setIsBeside] = useState(false);
+    useEffect(() => {
+        if (isAttached) {
+            setIsBeside(false);
+            return undefined;
+        }
+        const look = () => void api.runsBeside(threadId).then((b) => setIsBeside(b === true), () => undefined);
+        look();
+        const timer = window.setInterval(look, 3000);
+        return () => window.clearInterval(timer);
+    }, [threadId, isAttached]);
     const thread = data.threads.find((t) => t.id === threadId);
     const listed = thread ? stateOf(thread.status) : 'idle';
     const conversation = useTranscript(threadId, listed === 'running' || listed === 'queued');
@@ -38,7 +49,7 @@ const TaskPage: React.FC<TaskPageProps> = ({ workspaceId, threadId, data, isAtta
                 {title && <motion.span className="head__title" initial={{ opacity: 0 }} animate={{ opacity: 1 }}><StateMark state={state} /><h1 title={title}>{title}</h1></motion.span>}
                 <span className="gap" />
                 <AnimatePresence>
-                    {isAttached && <motion.span key="here" className="head__here" initial={{ opacity: 0, x: 6 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0 }}><Laptop size={16} />On this computer</motion.span>}
+                    {(isAttached || isBeside) && <motion.span key="here" className="head__here" initial={{ opacity: 0, x: 6 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0 }}><Laptop size={16} />{state === 'running' ? 'Running on this computer' : 'On this computer'}</motion.span>}
                 </AnimatePresence>
                 <OpenTaskIn workspaceId={workspaceId} threadId={threadId} title={title} />
             </header>
@@ -49,6 +60,7 @@ const TaskPage: React.FC<TaskPageProps> = ({ workspaceId, threadId, data, isAtta
                 state={state}
                 data={conversation}
                 isAttached={isAttached}
+                isBeside={isBeside}
                 pendingApprovals={pending}
                 otherRequests={others}
                 onOpen={onOpen}

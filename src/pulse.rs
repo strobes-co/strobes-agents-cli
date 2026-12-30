@@ -95,6 +95,7 @@ pub struct PulseHandle {
     reasoning_effort: std::sync::Arc<std::sync::Mutex<Option<String>>>,
     stop: Arc<AtomicBool>,
     stop_notify: Arc<Notify>,
+    _here: Option<RunsHere>,
 }
 
 impl Drop for PulseHandle {
@@ -255,6 +256,7 @@ pub async fn connect_with(
         all.retain(|(_, tx)| !tx.is_closed());
         all.push((thread_id.to_string(), out_tx.clone()));
     }
+    let here = (!opts.observe).then(|| RunsHere::mark(thread_id));
     let stop = Arc::new(AtomicBool::new(false));
     let stop_notify = Arc::new(Notify::new());
 
@@ -332,6 +334,7 @@ pub async fn connect_with(
         reasoning_effort: std::sync::Arc::new(std::sync::Mutex::new(reasoning_effort)),
         stop,
         stop_notify,
+        _here: here,
     })
 }
 
@@ -504,6 +507,52 @@ fn reroute(thread_id: &str, frame: String) {
     if let Some((_, tx)) = all.iter().find(|(t, _)| t == thread_id) {
         let _ = tx.send(frame);
     }
+}
+
+/// Tells the other programs on this computer that a chat's commands run in this one.
+struct RunsHere(std::path::PathBuf);
+
+impl RunsHere {
+    fn mark(thread_id: &str) -> Self {
+        Self::mark_in(&running_dir(), thread_id)
+    }
+
+    fn mark_in(dir: &std::path::Path, thread_id: &str) -> Self {
+        let file = dir.join(format!("{thread_id}.{}", std::process::id()));
+        let _ = std::fs::create_dir_all(dir).and_then(|_| std::fs::write(&file, ""));
+        Self(file)
+    }
+}
+
+impl Drop for RunsHere {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+fn running_dir() -> std::path::PathBuf {
+    crate::config::config_dir().join("running")
+}
+
+/// Does another program on this computer, such as a terminal, run this chat's commands?
+pub fn runs_beside(thread_id: &str) -> bool {
+    runs_beside_in(&running_dir(), thread_id)
+}
+
+fn runs_beside_in(dir: &std::path::Path, thread_id: &str) -> bool {
+    let Ok(entries) = std::fs::read_dir(dir) else { return false };
+    entries.flatten().any(|e| {
+        let name = e.file_name().to_string_lossy().to_string();
+        let Some(pid) = name.strip_prefix(thread_id).and_then(|r| r.strip_prefix('.')).and_then(|p| p.parse::<u32>().ok()) else { return false };
+        if pid == std::process::id() {
+            return false;
+        }
+        let mut system = sysinfo::System::new();
+        let pid = sysinfo::Pid::from_u32(pid);
+        system.refresh_processes(sysinfo::ProcessesToUpdate::Some(&[pid]), true);
+        // One that crashed left its mark behind.
+        system.process(pid).is_some() || std::fs::remove_file(e.path()).is_err()
+    })
 }
 
 /// Is this process the first on the machine to take up a request? A chat can be
@@ -1300,6 +1349,29 @@ mod attach_tests {
         assert!(out_rx.try_recv().is_err(), "a watcher answered the server");
         assert!(matches!(app_rx.try_recv(), Ok(AppEvent::ApprovalRequest { .. })));
         assert!(app_rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn a_chat_is_known_to_run_in_another_program() {
+        let id = uuid::Uuid::new_v4().to_string();
+        let dir = std::env::temp_dir().join(format!("running-{id}"));
+        let own = RunsHere::mark_in(&dir, &id);
+        assert!(!runs_beside_in(&dir, &id), "this program isn't beside itself");
+        // The program that started this one is alive; one with this number isn't.
+        std::fs::write(dir.join(format!("{id}.{}", u32::MAX - 7)), "").unwrap();
+        assert!(!runs_beside_in(&dir, &id));
+        assert!(!dir.join(format!("{id}.{}", u32::MAX - 7)).exists(), "a left mark is cleared");
+        #[cfg(unix)]
+        {
+            let other = std::os::unix::process::parent_id();
+            std::fs::write(dir.join(format!("{id}.{other}")), "").unwrap();
+            assert!(runs_beside_in(&dir, &id));
+            std::fs::remove_file(dir.join(format!("{id}.{other}"))).unwrap();
+        }
+        let file = own.0.clone();
+        drop(own);
+        assert!(!file.exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Stopped while it was still getting ready: it never starts.

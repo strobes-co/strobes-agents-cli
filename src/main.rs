@@ -14,7 +14,7 @@ mod picker;
 mod remote_wf_tui;
 
 // Shared with the desktop app; `crate::api` & co. keep working through these.
-use strobes_core::{api, auth, browser, cache, config, hooks, jobs, local, local_models, mcp, model_servers, pack, project, pulse, wsync};
+use strobes_core::{api, auth, browser, cache, config, hooks, jobs, local, local_models, local_work, mcp, model_servers, pack, project, pulse, wsync};
 
 use anyhow::{anyhow, Context, Result};
 use clap::{Args, Parser, Subcommand};
@@ -468,8 +468,8 @@ enum Cmd {
         #[arg(long, value_name = "LEVEL")]
         reasoning: Option<String>,
     },
-    /// Run cloud workflows: attach a template, watch it stream live, and control it.
-    /// All execution happens on the Strobes cloud; the CLI is a live client.
+    /// Workflows: start one, watch it live, and control it. Its agents run their
+    /// commands and browsers on this computer.
     Workflow {
         #[command(subcommand)]
         sub: WorkflowCmd,
@@ -570,14 +570,14 @@ enum Cmd {
 
 #[derive(Subcommand)]
 enum WorkflowCmd {
-    /// List available cloud workflow templates (built-in and custom:).
+    /// List available workflow templates (built-in and custom:).
     Templates,
     /// Show the workflow currently attached to a workspace.
     Status {
         #[arg(long, short)]
         workspace: Option<String>,
     },
-    /// Attach a workflow template to a workspace, start it in the cloud, and
+    /// Attach a workflow template to a workspace, start it on this computer, and
     /// open the live streaming TUI (use --no-watch to just start it).
     Attach {
         #[arg(long, short)]
@@ -2252,7 +2252,7 @@ pub(crate) async fn sync_workspace_sandbox(
     let dir = workspace_sandbox_path(ws_id);
     std::env::set_var("STROBES_AI_SANDBOX", &dir);
     std::env::set_var("STROBES_AI_WORKSPACE_ID", ws_id);
-    std::fs::create_dir_all(&dir)?;
+    std::fs::create_dir_all(dir.join("docs"))?;
     // A small workspace comes whole; of a large one, each command gets what it
     // names (see wsync). Never as one zip: the server builds that from every file.
     wsync::set_profile(&config::Profile { workspace_id: Some(ws_id.to_string()), ..profile.clone() });
@@ -10341,6 +10341,49 @@ async fn fetch_workspaces_overlay(profile: &config::Profile) -> DeferResult {
     }
 }
 
+/// Has the workspace set up, which is what a workflow in a new one waits for.
+async fn set_up_workspace(profile: &config::Profile, client: &api::ApiClient, ws: &str, thread: &str, message: Option<String>) -> Result<()> {
+    println!("setting up the workspace first…");
+    let here = config::Profile { workspace_id: Some(ws.to_string()), ..profile.clone() };
+    let _ = sync_workspace_sandbox(&here, ws).await;
+    let (tx, mut rx) = mpsc::unbounded_channel::<pulse::AppEvent>();
+    let handle = pulse::connect(&here, thread, tx, None, None).await?;
+    if let Some(m) = &message {
+        handle.send_user_message(m);
+    }
+    let stuck = |why: &str| anyhow!("{why} The workflow waits for it. Go on with it: strobes chat --thread {thread} -w {ws}");
+    let mut poll = tokio::time::interval(std::time::Duration::from_secs(3));
+    let mut is_over = false;
+    loop {
+        tokio::select! {
+            event = rx.recv() => match event {
+                Some(pulse::AppEvent::Stream(item)) if item.kind == "tool_start" && !item.local => {
+                    let detail = item.detail.as_deref().unwrap_or("").lines().next().unwrap_or("").to_string();
+                    println!("  {} {}", app::tool_label(item.tool_name.as_deref().unwrap_or("?")), trunc(&detail, 100));
+                }
+                Some(pulse::AppEvent::Interrupt { title, .. }) => return Err(stuck(&format!("The setup asks: {title}."))),
+                Some(pulse::AppEvent::RunFinished(_)) => is_over = true,
+                Some(_) => {}
+                None => return Err(stuck("The connection to the setup was lost.")),
+            },
+            _ = poll.tick() => {
+                let Ok(state) = client.workspace_workflow(ws).await else { continue };
+                if state.is_none_or(|w| w.status != "pending") {
+                    println!("✔ the workspace is set up");
+                    return Ok(());
+                }
+                // Looked at once more after it ended: the server starts the workflow last.
+                if std::mem::replace(&mut is_over, false) {
+                    tokio::time::sleep(std::time::Duration::from_secs(6)).await;
+                    if client.workspace_workflow(ws).await?.is_some_and(|w| w.status == "pending") {
+                        return Err(stuck("The setup ended before it was finished."));
+                    }
+                }
+            }
+        }
+    }
+}
+
 async fn cmd_workflow(profile: config::Profile, sub: WorkflowCmd, tenant: &str) -> Result<()> {
     require_complete(&profile)?;
     let client = api::ApiClient::new(profile.clone())?;
@@ -10507,13 +10550,21 @@ async fn cmd_workflow(profile: config::Profile, sub: WorkflowCmd, tenant: &str) 
                 .collect::<serde_json::Map<_, _>>()
                 .into();
 
-            let wf = client.attach_workflow_template(&ws, &slug, &variables).await?;
+            let started = local_work::start(&client, &ws, &slug, &variables).await?;
             println!("✔ attached '{slug}' to workspace {}…", &ws[..8.min(ws.len())]);
-            println!("  workflow {} [{}]", wf.workflow_id, wf.status);
+            println!("  workflow {} [{}]", started["workflowId"].as_str().unwrap_or("?"), started["status"].as_str().unwrap_or("?"));
+            if let Some(thread) = started["setupThreadId"].as_str() {
+                let template_name = templates.iter().find(|t| t.slug == slug).map_or(slug.as_str(), |t| t.name.as_str());
+                let is_going = matches!(started["setupStatus"].as_str(), Some("queued" | "running" | "interrupted"));
+                let message = (!is_going).then(|| local_work::setup_message(template_name, &started, &variables));
+                set_up_workspace(&profile, &client, &ws, thread, message).await?;
+            }
 
-            // Execution runs entirely in the cloud; open the live streaming TUI
-            // unless the caller opted out (e.g. CI).
-            if !no_watch {
+            // Its agents run their commands here, so something here has to stay open:
+            // this view, or the desktop app.
+            if no_watch {
+                println!("  It runs on this computer. Keep the desktop app open, or run: strobes workflow watch -w {ws}");
+            } else {
                 let mut terminal = ratatui::init();
                 enable_mouse();
                 let r = remote_wf_tui::run(&mut terminal, &client, ws, profile.clone(), tenant.to_string()).await;
