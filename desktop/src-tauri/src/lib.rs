@@ -435,6 +435,33 @@ fn setup_open(handle: AppHandle, id: String) -> Res<()> {
     handle.opener().open_url(page, None::<&str>).map_err(|e| e.to_string())
 }
 
+/// Out of sight, with tasks going on. Said once, as the app looks closed.
+#[cfg(target_os = "macos")]
+fn put_away(window: tauri::Window) {
+    static SAID: std::sync::Once = std::sync::Once::new();
+    SAID.call_once(|| {
+        let body = "Your tasks go on. Click Strobes in the Dock to see them, or quit it there to stop them.";
+        tauri::async_runtime::spawn(setup::mac::notify("Strobes is still running".into(), body.into()));
+    });
+    if !window.is_fullscreen().unwrap_or(false) {
+        let _ = window.hide();
+        return;
+    }
+    // Hidden in full screen, it leaves a black one behind.
+    let _ = window.set_fullscreen(false);
+    tauri::async_runtime::spawn(async move {
+        for _ in 0..30 {
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            if !window.is_fullscreen().unwrap_or(false) {
+                break;
+            }
+        }
+        // The way out is still being drawn.
+        tokio::time::sleep(std::time::Duration::from_millis(700)).await;
+        let _ = window.hide();
+    });
+}
+
 fn show(app: &AppHandle) {
     if let Some(w) = app.get_webview_window("main") {
         let _ = w.unminimize();
@@ -460,11 +487,16 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| {
-            // As Mac apps do: closing the window leaves tasks running, Quit ends them.
+            // Closing the window leaves tasks running, Quit ends them. With nothing
+            // running there is nothing to stay for.
             #[cfg(target_os = "macos")]
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 api.prevent_close();
-                let _ = window.hide();
+                if window.state::<Arc<Backend>>().is_busy() {
+                    put_away(window.clone());
+                } else {
+                    window.app_handle().exit(0);
+                }
             }
             #[cfg(not(target_os = "macos"))]
             let _ = (window, event);
@@ -534,6 +566,10 @@ pub fn run() {
             tauri::RunEvent::Reopen { .. } => show(app),
             // Nothing an agent started here outlives the app.
             tauri::RunEvent::Exit => {
+                // What follows can take seconds; a window that no longer answers looks stuck.
+                app.webview_windows().values().for_each(|w| {
+                    let _ = w.hide();
+                });
                 strobes_core::jobs::kill_all_and_wait();
                 // Results on their way to the workspace still arrive.
                 tauri::async_runtime::block_on(strobes_core::wsync::finish(std::time::Duration::from_secs(5)));

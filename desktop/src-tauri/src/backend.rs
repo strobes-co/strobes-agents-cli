@@ -613,6 +613,11 @@ impl Backend {
 
     // ---- Commands on this machine ----
 
+    /// Tasks or commands go on here that quitting would end.
+    pub fn is_busy(&self) -> bool {
+        !self.chats.attached().is_empty() || jobs::list().iter().any(|j| j.running())
+    }
+
     pub fn jobs(&self) -> Vec<Job> {
         jobs::list()
             .into_iter()

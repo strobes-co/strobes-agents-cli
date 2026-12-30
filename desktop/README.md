@@ -76,5 +76,5 @@ secrets of the repository, for the workflow), and
 - **The page never gets the API key.** It can only call the commands listed in
   `src-tauri/src/lib.rs`. What agents write is shown without HTML or pictures,
   and links open in the browser.
-- On a Mac, closing the window keeps tasks running. Quitting stops the commands
-  running here.
+- **On a Mac, closing the window** keeps running tasks going and says so once; with
+  none running it quits the app. Quitting stops the commands running here.
