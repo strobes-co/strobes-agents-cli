@@ -22,6 +22,8 @@ import { RequestActions } from './request-bar';
 import { useToasts } from './toasts';
 import { Loading } from './turns';
 import type { WorkspaceData } from './use-workspace';
+import { phasesDone } from '../model/launch';
+import { useWorkflowName } from './workflow-progress';
 
 export const VIEWS = [
     { id: 'requests', label: 'Needs you', Icon: Notification },
@@ -162,12 +164,13 @@ const Workflow: React.FC<PanelProps> = ({ workspaceId, data, onWorkflows }) => {
     const [busy, setBusy] = useState(false);
     const [ask, setAsk] = useState<Ask | null>(null);
     const { workflow } = data;
+    const name = useWorkflowName(workflow?.templateSlug);
     if (!workflow) {
         return (
             <div className="empty">
                 <Flow size={32} />
-                <p>A workflow takes agents through a whole assessment, phase by phase. None runs here.</p>
-                <Button look="line" onClick={onWorkflows}>Choose a workflow</Button>
+                <p>Agents go through a whole pentest, phase by phase. None has run in this workspace.</p>
+                <Button look="solid" onClick={onWorkflows}>Start a pentest</Button>
             </div>
         );
     }
@@ -176,17 +179,18 @@ const Workflow: React.FC<PanelProps> = ({ workspaceId, data, onWorkflows }) => {
         await api.workflowAction(workspaceId, action).then(data.refresh, fail);
         setBusy(false);
     };
-    const { status, completedTasks: done, totalTasks: total } = workflow;
+    const { status } = workflow;
+    const [done, total] = [phasesDone(workflow.phases), workflow.phases.length];
     return (
         <div className="scroll">
             <div className="progress">
-                <p>{workflow.templateSlug ?? 'Workflow'}<span>{done} of {total}</span></p>
+                <p>{name}<span>{done} of {total} phases</span></p>
                 <div><motion.i initial={false} animate={{ scaleX: total ? done / total : 0 }} transition={slide} /></div>
             </div>
             {[...workflow.phases].sort((a, b) => a.order - b.order).map((p) => (
                 <div key={p.phaseKey} className="row"><StateMark state={phaseState(p.status)} /><span className="row__title">{p.phaseName}</span></div>
             ))}
-            {['completed', 'failed', 'cancelled'].includes(status) && <div className="actions"><Button look="line" onClick={onWorkflows}>Run another</Button></div>}
+            {['completed', 'failed', 'cancelled'].includes(status) && <div className="actions"><Button look="line" onClick={onWorkflows}>Start another</Button></div>}
             {!['completed', 'failed', 'cancelled'].includes(status) && (
                 <div className="actions">
                     {status === 'running' && <Button look="line" disabled={busy} onClick={() => void act('pause')}>Pause</Button>}

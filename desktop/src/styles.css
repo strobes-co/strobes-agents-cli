@@ -976,3 +976,31 @@ body:has(.palette) #root { filter: blur(12px); }
 .servers { margin-top: 8px; }
 .servers li { display: flex; align-items: center; gap: 8px; min-height: 32px; }
 .servers span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* ---- Starting a pentest ---- */
+.side__start { flex: none; padding: 0 16px 8px; }
+.side__start .btn { justify-content: flex-start; width: 100%; gap: 12px; }
+.side__library { flex: none; padding-bottom: 8px; border-top: 1px solid var(--line); }
+.side .side__library header { margin-top: 8px; }
+.head__where { color: var(--text-3); }
+.dialog--launch { width: min(600px, 100%); padding: 24px; }
+.launch { display: grid; gap: 16px; min-width: 0; }
+.launch__what { color: var(--text-2); }
+.launch > .field > input { height: 48px; font-size: 16px; }
+.launch p { margin: 0; line-height: 1.42857; }
+.launch__depth { display: grid; gap: 8px; }
+.launch__depth .segments { width: 100%; }
+.launch__foot { display: flex; align-items: center; gap: 8px; }
+.kinds { display: grid; grid-template-columns: repeat(auto-fill, minmax(124px, 1fr)); gap: 1px; background: var(--line-2); border: 1px solid var(--line-2); }
+.kinds button { display: flex; flex-direction: column; align-items: flex-start; gap: 16px; padding: 12px; color: var(--text-2); text-align: start; background: var(--bg); transition: background-color var(--quick), color var(--quick); }
+.kinds button:hover:not(:disabled) { color: var(--text); background: var(--hover); }
+.kinds button[aria-checked='true'] { color: var(--text); background: var(--selected); outline: 2px solid var(--cds-border-interactive); outline-offset: -2px; }
+.bubble .launch { margin-top: 16px; padding: 16px; background: var(--layer); border: 1px solid var(--line); }
+.first { width: min(648px, 100%); margin: auto; padding: 24px; overflow-y: auto; }
+.first h1 { margin-bottom: 24px; font-size: 28px; font-weight: 300; line-height: 36px; }
+.running { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 12px 8px; width: 100%; margin-top: 12px; padding: 12px 16px; text-align: start; background: var(--layer); border: 1px solid var(--line); }
+.running:hover { background: var(--hover); }
+.running small { display: block; margin-top: 4px; color: var(--text-2); }
+.running__bar { grid-column: 1 / -1; height: 4px; background: var(--line-2); }
+.running__bar i { display: block; height: 100%; background: var(--cds-border-interactive); transform-origin: left; }
+[dir='rtl'] .running__bar i { transform-origin: right; }

@@ -4,7 +4,9 @@ import { Add, ArrowDown, ArrowUp, Copy, Flow, TrashCan } from '@carbon/icons-rea
 import React, { useCallback, useEffect, useState } from 'react';
 import { api, errorText, type Template } from '../../api';
 import { finished, missingIn, move, newPhase, newTask, newWorkflow, spoken, variablesIn, type PhaseSpec, type TaskSpec, type WorkflowSpec } from '../../model/library';
-import { Button, Confirm, Dialog, IconButton, Segments, Spinner, type Ask } from '../kit';
+import { Button, Confirm, IconButton, Segments, Spinner, type Ask } from '../kit';
+import { familiesOf, usual } from '../../model/launch';
+import { forgetTemplates } from '../launcher';
 import { useToasts } from '../toasts';
 import { Field, Item, Split, Title, useLoad, Waiting } from './common';
 
@@ -97,56 +99,22 @@ const Editor: React.FC<{ start: WorkflowSpec; overwrite: string | null; onClose:
     );
 };
 
-const Run: React.FC<{ template: Template | null; workspaceId: string; onClose: () => void; onRan: () => void }> = ({ template, workspaceId, onClose, onRan }) => {
-    const [values, setValues] = useState<Record<string, string>>({});
-    const [error, setError] = useState('');
-    const [busy, setBusy] = useState(false);
-    useEffect(() => {
-        setValues({});
-        setError('');
-    }, [template]);
-    const asked = template?.requiredVariables ?? [];
-    const canRun = asked.every((v) => values[v]?.trim()) && !busy;
-    const run = async (e: React.FormEvent) => {
-        e.preventDefault();
-        if (!template || !canRun) return;
-        setBusy(true);
-        setError('');
-        try {
-            await api.runTemplate(workspaceId, template.slug, Object.fromEntries(asked.map((v) => [v, values[v].trim()])));
-            onRan();
-        } catch (err) {
-            setError(errorText(err));
-        } finally {
-            setBusy(false);
-        }
-    };
-    return (
-        <Dialog open={!!template} title={`Run ${template?.name ?? ''}`} className="dialog--form" onClose={onClose}>
-            <form onSubmit={(e) => void run(e)}>
-                <p>It runs in this workspace, in Strobes’ cloud, and uses credits. It goes on when you close the app.</p>
-                {asked.map((v, i) => <Field key={v} label={spoken(v)}><input autoFocus={i === 0} value={values[v] ?? ''} placeholder={v.includes('target') || v.includes('url') ? 'https://app.example.com' : ''} onChange={(e) => setValues((all) => ({ ...all, [v]: e.target.value }))} /></Field>)}
-                {error && <p className="noted noted--error" role="alert">{error}</p>}
-                <div className="dialog__actions"><Button look="line" onClick={onClose}>Cancel</Button><Button look="solid" type="submit" disabled={!canRun}>{busy ? 'Starting' : 'Run'}</Button></div>
-            </form>
-        </Dialog>
-    );
-};
-
-const Workflows: React.FC<{ workspaceId: string; onRan: () => void }> = ({ workspaceId, onRan }) => {
+const Workflows: React.FC<{ onStart: (template: Template) => void }> = ({ onStart }) => {
     const { fail, say } = useToasts();
-    const templates = useLoad(useCallback(() => api.templates(), []));
+    const templates = useLoad(useCallback(() => api.templates().finally(forgetTemplates), []));
     const [query, setQuery] = useState('');
     const [whose, setWhose] = useState<Whose>('system');
     const [picked, setPicked] = useState('');
-    const [running, setRunning] = useState<Template | null>(null);
+    const [variant, setVariant] = useState('');
     const [editing, setEditing] = useState<{ spec: WorkflowSpec; overwrite: string | null } | null>(null);
     const [opening, setOpening] = useState('');
     const [ask, setAsk] = useState<Ask | null>(null);
     if (!templates.data) return <Waiting of={templates} label="Loading workflows" />;
     const needle = query.trim().toLowerCase();
     const hits = templates.data.filter((t) => isOrg(t.slug) === (whose === 'org') && `${t.name} ${t.description}`.toLowerCase().includes(needle));
-    const open = hits.find((t) => t.slug === picked) ?? hits[0];
+    const families = familiesOf(hits);
+    const family = families.find((f) => f.variants.some((v) => v.template.slug === picked)) ?? families[0];
+    const open = family && (family.variants.find((v) => v.template.slug === variant) ?? family.variants.find((v) => needle && v.template.slug === picked) ?? usual(family)).template;
     const edit = async (t: Template, isCopy: boolean) => {
         setOpening(t.slug);
         try {
@@ -164,7 +132,7 @@ const Workflows: React.FC<{ workspaceId: string; onRan: () => void }> = ({ works
                 search="Search workflows" query={query} onQuery={setQuery} isEmpty={hits.length === 0 && !!needle} shownKey={editing ? `edit ${editing.overwrite}` : open?.slug ?? ''}
                 add={{ label: 'New workflow', onClick: () => setEditing({ spec: newWorkflow(), overwrite: null }) }}
                 head={<Segments label="Whose" value={whose} options={[{ value: 'system', label: 'By Strobes' }, { value: 'org', label: 'Yours' }]} onChange={(w) => { setWhose(w); setEditing(null); }} />}
-                list={<>{hits.map((t) => <Item key={t.slug} group="workflow" isOpen={!editing && t.slug === open?.slug} icon={<Flow size={16} />} title={t.name} meta={`${t.phaseCount} ${t.phaseCount === 1 ? 'phase' : 'phases'}`} onClick={() => { setPicked(t.slug); setEditing(null); }} />)}{hits.length === 0 && !needle && <p className="note">Your organization has no workflows yet.</p>}</>}
+                list={<>{families.map((f) => <Item key={f.id} group="workflow" isOpen={!editing && f === family} icon={<Flow size={16} />} title={f.name} meta={f.variants.length > 1 ? `${f.variants.length} ways` : undefined} onClick={() => { setPicked(f.variants[0].template.slug); setVariant(''); setEditing(null); }} />)}{whose === 'org' && hits.length === 0 && !needle && <p className="note">Yours show here. Copy one of Strobes’ and change it, or make a new one.</p>}</>}
             >
                 {editing ? (
                     <>
@@ -176,19 +144,19 @@ const Workflows: React.FC<{ workspaceId: string; onRan: () => void }> = ({ works
                     </>
                 ) : open && (
                     <>
-                        <Title name={open.name} about={open.description} facts={[`${open.phaseCount} ${open.phaseCount === 1 ? 'phase' : 'phases'}`, `Version ${open.version}`]}>
+                        <Title name={family!.name} about={open.description} facts={[`${open.phaseCount} ${open.phaseCount === 1 ? 'phase' : 'phases'}`, `Version ${open.version}`]}>
                             {isOrg(open.slug) && <IconButton label="Delete" side="bottom" onClick={() => setAsk({ title: `Delete ${open.name}?`, body: 'Runs that started from it go on. The workflow itself can’t be brought back.', action: 'Delete', run: () => void api.deleteTemplate(open.slug).then(templates.reload, fail) })}><TrashCan size={16} /></IconButton>}
                             <IconButton label="Copy and change" side="bottom" disabled={!!opening} onClick={() => void edit(open, true)}>{opening === open.slug ? <Spinner /> : <Copy size={16} />}</IconButton>
                             {isOrg(open.slug) && <Button look="line" disabled={!!opening} onClick={() => void edit(open, false)}>Edit</Button>}
-                            <Button look="solid" onClick={() => setRunning(open)}>Run</Button>
+                            <Button look="solid" onClick={() => onStart(open)}>Start</Button>
                         </Title>
+                        {family!.variants.length > 1 && <Segments label="Which" value={open.slug} options={family!.variants.map((v) => ({ value: v.template.slug, label: v.label }))} onChange={setVariant} />}
                         <h3>Phases</h3>
                         <ol className="plain">{[...open.phases].sort((a, b) => a.order - b.order).map((p) => <li key={p.key}>{p.name}<small>{p.taskCount} {p.taskCount === 1 ? 'task' : 'tasks'}</small></li>)}</ol>
-                        {open.requiredVariables.length > 0 && <><h3>Asked for at each run</h3><p>{open.requiredVariables.map(spoken).join(', ')}</p></>}
+                        {open.requiredVariables.length > 0 && <><h3>It asks for</h3><p>{open.requiredVariables.map(spoken).join(', ')}</p></>}
                     </>
                 )}
             </Split>
-            <Run template={running} workspaceId={workspaceId} onClose={() => setRunning(null)} onRan={() => { setRunning(null); say('The workflow is running'); onRan(); }} />
             <Confirm ask={ask} onClose={() => setAsk(null)} />
         </>
     );

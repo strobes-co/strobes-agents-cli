@@ -1,6 +1,6 @@
 /** Where to go: the workspace's pages, other workspaces, recent tasks, the organization. */
 
-import { Add, ChevronSort, Edit, Search } from '@carbon/icons-react';
+import { Add, ChevronSort, Edit, Flow, Search, Settings as Gear } from '@carbon/icons-react';
 import { motion } from 'motion/react';
 import React, { useState } from 'react';
 import { api, type Run, type Session, type Thread, type Workspace } from '../api';
@@ -13,6 +13,7 @@ import { useToasts } from './toasts';
 import { Loading } from './turns';
 
 const ADD = '\u0000add';
+const SETTINGS = '\u0000settings';
 const SHOWN_WORKSPACES = 8;
 /** An organization can have thousands: past this, Search finds them. */
 const MOST_WORKSPACES = 60;
@@ -32,7 +33,9 @@ interface SidebarProps {
     onPage: (page: SidePage) => void;
     onSelect: (id: string) => void;
     onTask: (workspaceId: string, threadId: string) => void;
+    onLaunch: () => void;
     onNewTask: () => void;
+    onSettings: () => void;
     onSearch: () => void;
     onCreated: (id: string) => void;
     onProfile: (name: string) => void;
@@ -87,22 +90,15 @@ const Sidebar: React.FC<SidebarProps> = (props) => {
     return (
         <aside className="side" aria-label="Navigation">
             <div className="side__top" data-tauri-drag-region><Wordmark height={14} /></div>
+            <div className="side__start"><Button look="solid" onClick={props.onLaunch}><Flow size={16} />Start a pentest</Button></div>
             <nav>
                 <button type="button" className="nav" disabled={!selected} onClick={props.onNewTask}><Edit size={16} /><span>New task</span><kbd>⌘N</kbd></button>
                 <button type="button" className="nav" onClick={props.onSearch}><Search size={16} /><span>Search</span><kbd>⌘K</kbd></button>
-                {ORGANIZATION.map((k) => {
-                    const { label, Icon } = LIBRARY[k];
-                    return (
-                        <button key={k} type="button" className="nav" aria-current={page === k || undefined} disabled={!selected} onClick={() => props.onPage(k)}>
-                            {page === k && <Mark />}<Icon size={16} /><span>{label}</span>
-                        </button>
-                    );
-                })}
             </nav>
             <div className="side__scroll">
                 <header><h2>Workspaces</h2><IconButton label="New workspace" side="right" onClick={() => setIsNaming(true)}><Add size={16} /></IconButton></header>
                 {!workspaces && !failed && <Loading label="Loading" />}
-                {workspaces?.length === 0 && <p className="note">Create a workspace to start.</p>}
+                {workspaces?.length === 0 && <p className="note">Starting a pentest makes one.</p>}
                 {shown.map((w) => {
                     const count = runs.filter((r) => r.workspace_id === w.id).length;
                     return (
@@ -129,13 +125,24 @@ const Sidebar: React.FC<SidebarProps> = (props) => {
                 })}
                 {workspaces && recent.length === 0 && <p className="note">Your tasks show here.</p>}
             </div>
+            <nav className="side__library" aria-label="Library">
+                <header><h2>Library</h2></header>
+                {ORGANIZATION.map((k) => {
+                    const { label, Icon } = LIBRARY[k];
+                    return (
+                        <button key={k} type="button" className="nav" aria-current={page === k || undefined} disabled={!selected} onClick={() => props.onPage(k)}>
+                            {page === k && <Mark />}<Icon size={16} /><span>{label}</span>
+                        </button>
+                    );
+                })}
+            </nav>
             <Menu
                 label="Organization"
                 className="org"
                 trigger={<><i>{org.charAt(0)}</i><span>{org}<small>{profile?.host}</small></span><ChevronSort size={16} /></>}
                 groups={[
                     { label: 'Organizations', value: session.current, options: session.profiles.map((p) => ({ value: p.name, label: orgName(p.name, p.host), hint: p.host })), onPick: (n: string) => n !== session.current && props.onProfile(n) },
-                    { options: [{ value: ADD, label: 'Add an organization', icon: <Add size={16} /> }], onPick: props.onAddProfile },
+                    { options: [{ value: ADD, label: 'Add an organization', icon: <Add size={16} /> }, { value: SETTINGS, label: 'Settings', icon: <Gear size={16} /> }], onPick: (v: string) => (v === SETTINGS ? props.onSettings() : props.onAddProfile()) },
                 ]}
             />
             <Dialog open={isNaming} title="New workspace" onClose={() => setIsNaming(false)}>

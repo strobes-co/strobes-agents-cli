@@ -5,6 +5,7 @@ import type { Approval, Asset, Finding, SavedEvent, Thread } from '../api';
 import { assetName, assetType, findingsOn, sortAssets } from './assets';
 import { parsePairs, splitCommand } from './command';
 import { explain } from './errors';
+import { familiesOf, kindOf, usual, workspaceName } from './launch';
 import { citeEvidence, labelOf, refsIn, toneOf, type Evidence } from './evidence';
 import { buildFeed } from './feed';
 import { groupTasks, listRequests, openState, shortAge, tasksSentence } from './tasks';
@@ -22,6 +23,30 @@ const thread = (id: string, status: string): Thread => ({
     id, status, title: `Task: ${id}`, created_at: '2026-01-01T00:00:00Z', updated_at: '2026-01-02T00:00:00Z',
 });
 const approval = (id: string, thread_id: string): Approval => ({ id, thread_id, module: 'assets', summary: `Create ${id}`, created_at: null });
+
+describe('starting a pentest', () => {
+    const t = (slug: string, name: string) => ({ slug, name, description: '', version: '1', phaseCount: 1, requiredVariables: ['target'], phases: [] });
+    it('takes a workflow in three depths, or for three clouds, as one', () => {
+        const all = familiesOf([t('web-app-pentest-deep', 'Web App Pentest — Deep'), t('web-app-pentest-fast', 'Web App Pentest — Fast'), t('web-app-pentest-standard', 'Web App Pentest — Standard'), t('cloud-review', 'AWS'), t('gcp-cloud-review', 'GCP'), t('red-team', 'Red Team'), t('custom:my-fast', 'Mine - Fast')]);
+        expect(all.map((f) => [f.id, f.name, f.variants.map((v) => v.label).join()])).toEqual([
+            ['web-app-pentest', 'Web App Pentest', 'Fast,Standard,Deep'], ['cloud', 'Cloud Security Review', 'AWS,Google Cloud'], ['red-team', 'Red Team', 'Red Team'], ['custom:my-fast', 'Mine - Fast', 'Mine - Fast'],
+        ]);
+        expect(all.map((f) => usual(f).label)).toEqual(['Standard', 'AWS', 'Red Team', 'Mine - Fast']);
+    });
+    it('knows a target by its look', () => {
+        const looks: Record<string, string | null> = {
+            'https://app.example.com/login': 'web', 'example.com': 'web', 'localhost:3000': 'web', 'https://api.example.com/v1': 'api', 'https://example.com/openapi.json': 'api',
+            'https://github.com/acme/portal': 'code', 'git@git.acme.com:x/y.git': 'code', '10.0.0.0/24': 'internal', '172.20.1.5': 'internal', '172.32.0.0/24': 'external', '8.8.8.8': 'external', '*.example.com': 'external',
+            'com.example.app': 'android', 'https://play.google.com/store/apps/details?id=x': 'android', '': null, 'our portal': null,
+        };
+        for (const [target, kind] of Object.entries(looks)) expect([target, kindOf(target)]).toEqual([target, kind]);
+    });
+    it('names the workspace after it', () => {
+        expect(workspaceName('https://app.example.com/?a=1', 'Web app')).toBe('app.example.com · Web app');
+        expect(workspaceName('git@github.com:acme/portal.git', 'Source code')).toBe('acme/portal · Source code');
+        expect(workspaceName('', '')).toBe('New workspace');
+    });
+});
 
 describe('transcript', () => {
     it('pairs a call with its result, also when saved out of order', () => {

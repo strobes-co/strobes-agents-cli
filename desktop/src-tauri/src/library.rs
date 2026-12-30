@@ -186,6 +186,14 @@ impl Backend {
                 self.graphql(query, json!({"s": slug(&s)?})).await
             }
             Ask::RunTemplate { workspace_id, slug: s, variables } => {
+                // While a workspace is being set up, what is started in it only waits.
+                // Starting something says that it is ready.
+                let ready = "mutation($w: UUID!) { skipWorkspaceSetup(workspaceId: $w) { success } }";
+                if let Err(e) = self.graphql(ready, json!({"w": uuid(&workspace_id)?})).await {
+                    if !e.contains("not in initializing state") {
+                        return Err(e);
+                    }
+                }
                 let query = "mutation($w: UUID!, $s: String!, $v: GenericScalar!) { attachWorkflowTemplate(workspaceId: $w, templateSlug: $s, variables: $v) { workflow { workflowId status } } }";
                 self.graphql(query, json!({"w": uuid(&workspace_id)?, "s": s, "v": variables})).await
             }

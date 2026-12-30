@@ -1,4 +1,4 @@
-/** The pages beside a workspace's home: some are the workspace's, some the organization's. */
+/** The pages beside a workspace's home: some are the workspace's, some the organization's library. */
 
 import { Activity, DataTable, Education, Flow, FlowConnection, Notebook, type CarbonIconType } from '@carbon/icons-react';
 

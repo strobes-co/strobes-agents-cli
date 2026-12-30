@@ -3,12 +3,14 @@
 import { Checkmark, Debug, ErrorOutline } from '@carbon/icons-react';
 import { AnimatePresence, motion } from 'motion/react';
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { api, type Finding, type RunOptions } from '../api';
+import { api, type Finding, type RunOptions, type Template } from '../api';
 import { buildFeed, type FeedEntry } from '../model/feed';
+import { isOver } from '../model/launch';
 import { shortAge, tasksSentence, withSuggestion } from '../model/tasks';
 import Avatar from './avatar';
 import Composer from './composer';
 import { Button, Count, Severity, StateMark } from './kit';
+import { LaunchForm } from './launcher';
 import { move } from './motion';
 import RequestBar from './request-bar';
 import { useStickToEnd } from './stick';
@@ -16,12 +18,12 @@ import { useToasts } from './toasts';
 import { Loading } from './turns';
 import { taskStarted } from './use-transcript';
 import type { WorkspaceData } from './use-workspace';
+import { WorkflowProgress } from './workflow-progress';
 
 const SHOWN = 4;
 const SEVERITIES = ['Critical', 'High', 'Medium', 'Low', 'Info'];
 
 const STARTERS = [
-    { label: 'Run a full assessment', text: "Run a full penetration test of this workspace's scope. Record each verified issue as a finding with evidence." },
     { label: 'Validate findings', text: "Re-test this workspace's open findings and confirm whether each one is still exploitable. Update each finding with the result and evidence." },
     { label: 'Check false positives', text: "Review this workspace's findings and flag any false positives, with the reason for each." },
     { label: 'Write the report', text: 'Generate a penetration test report for this workspace: an executive summary, then technical details for each finding with evidence and remediation.' },
@@ -57,13 +59,17 @@ interface HomeProps {
     onText: (text: string | ((now: string) => string)) => void;
     onOpen: (threadId: string) => void;
     onFindings: (finding?: Finding) => void;
+    onLaunch: () => void;
+    onStarted: (template: Template) => void;
+    onWorkflow: () => void;
+    onBrowse: () => void;
 }
 
-const Home: React.FC<HomeProps> = ({ workspaceId, data, text, onText, onOpen, onFindings }) => {
+const Home: React.FC<HomeProps> = ({ workspaceId, data, text, onText, onOpen, onFindings, onLaunch, onStarted, onWorkflow, onBrowse }) => {
     const { fail } = useToasts();
-    const { findings, groups, requests, loaded, failed, findingsLoaded, refresh } = data;
+    const { findings, groups, requests, loaded, failed, findingsLoaded, workflow, refresh } = data;
     const entries = useMemo(() => buildFeed(findings, groups.finished), [findings, groups.finished]);
-    const isNew = data.threads.length === 0 && findings.length === 0;
+    const isNew = data.threads.length === 0 && findings.length === 0 && !workflow;
     const counts = SEVERITIES.map((s) => ({ label: s, count: findings.filter((f) => f.severity_label === s).length }));
     const isReady = loaded && (findingsLoaded || failed);
     const [isStarting, setIsStarting] = useState(false);
@@ -131,7 +137,9 @@ const Home: React.FC<HomeProps> = ({ workspaceId, data, text, onText, onOpen, on
                                 </News>
                             ))}
                             <News title={isNew ? 'Ready when you are' : 'Where things stand'} isWorking={groups.active.some((t) => t.state === 'running')}>
-                                <p>{isNew ? 'Nothing has run here yet. Tell me what to work on, or start with one of these.' : tasksSentence(groups)}{!isNew && findingsLoaded && findings.length === 0 && ' No findings so far.'}</p>
+                                <p>{isNew ? 'Nothing has run here yet. Start a pentest, or describe any other task below.' : tasksSentence(groups)}{!isNew && findingsLoaded && findings.length === 0 && ' No findings so far.'}</p>
+                                {isNew && <LaunchForm workspaces={[]} into={workspaceId} isHere onStarted={(_, t) => onStarted(t)} onBrowse={onBrowse} />}
+                                {workflow && !isOver(workflow.status) && <WorkflowProgress workflow={workflow} onOpen={onWorkflow} />}
                                 {findings.length > 0 && (
                                     <button type="button" className="tally" onClick={() => onFindings()}>
                                         {counts.map((c) => (
@@ -140,9 +148,10 @@ const Home: React.FC<HomeProps> = ({ workspaceId, data, text, onText, onOpen, on
                                     </button>
                                 )}
                             </News>
-                            <div className="starters">
+                            {!isNew && <div className="starters">
+                                <Button look="line" onClick={onLaunch}>Start a pentest</Button>
                                 {STARTERS.map((s) => <Button key={s.label} look="line" title={s.text} onClick={() => onText((now) => withSuggestion(now, s.text))}>{s.label}</Button>)}
-                            </div>
+                            </div>}
                         </>
                     )}
                 </div>
