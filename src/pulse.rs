@@ -1116,7 +1116,9 @@ fn handle_frame(v: Value, app_tx: &mpsc::UnboundedSender<AppEvent>, out_tx: &mps
     // Blocking approval: ask the user (/permissions ask), else auto-approve.
     if etype == "approval" && status.as_deref() == Some("requested") {
         let approval_id = sval(&b, "approvalId").or_else(|| sval(&b, "approval_id")).unwrap_or_default();
-        if observe || ASK_APPROVALS.load(Ordering::Relaxed) {
+        // Somebody else in this chat had the agent do it: not for this program to approve.
+        let is_anothers = b["isYours"] == false;
+        if observe || is_anothers || ASK_APPROVALS.load(Ordering::Relaxed) {
             let _ = app_tx.send(AppEvent::ApprovalRequest {
                 id: approval_id,
                 agent: agent.unwrap_or_default(),

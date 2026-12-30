@@ -91,3 +91,41 @@ async fn a_result_survives_a_connection_that_went_silent() {
     }
     assert_eq!(got, [0, 1]);
 }
+
+/// Without the wish to be asked a client approves by itself, but only what its
+/// own user had the agent do.
+#[tokio::test]
+async fn what_somebody_else_asked_for_is_not_approved_here() {
+    home();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let at = listener.local_addr().unwrap();
+    let profile = Profile { base_url: format!("http://{at}"), org_id: "o".into(), master_key: "k".into(), ..Default::default() };
+    let (tx, mut events) = tokio::sync::mpsc::unbounded_channel();
+    let (mut ws, handle) = tokio::join!(
+        async { tokio_tungstenite::accept_async(listener.accept().await.unwrap().0).await.unwrap() },
+        pulse::connect(&profile, "approvals", tx, None, None)
+    );
+    let _handle = handle.unwrap();
+    let ask = |id: &str, is_yours: bool| json!({"type": "approval", "data": {"status": "requested", "approvalId": format!("{id}-{}", std::process::id()), "isYours": is_yours}});
+    for frame in [ask("theirs", false), ask("mine", true)] {
+        ws.send(Message::Text(frame.to_string())).await.unwrap();
+    }
+    // The first answer is for the second.
+    let answer = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let Some(Ok(Message::Text(m))) = ws.next().await else { panic!("closed") };
+            let m: Value = serde_json::from_str(&m).unwrap();
+            if m["type"] == "approval.response" {
+                return m["approval_id"].as_str().unwrap().to_string();
+            }
+        }
+    });
+    assert!(answer.await.unwrap().starts_with("mine"));
+    let mut asked = Vec::new();
+    while let Ok(e) = events.try_recv() {
+        if let pulse::AppEvent::ApprovalRequest { id, .. } = e {
+            asked.push(id);
+        }
+    }
+    assert!(asked.len() == 1 && asked[0].starts_with("theirs"), "{asked:?}");
+}
