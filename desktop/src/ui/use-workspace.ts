@@ -1,7 +1,7 @@
 /** Live data of the open workspace: tasks, what they wait for, findings, credits. */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { api, onChat, type Approval, type Credits, type Finding, type Job, type Thread, type Workflow } from '../api';
+import { api, onChat, type Approval, type Asset, type Credits, type Finding, type Job, type Thread, type Workflow } from '../api';
 import { groupTasks, listRequests, type TaskGroups, type TaskRequest } from '../model/tasks';
 
 const ACTIVE_POLL_MS = 10_000;
@@ -18,6 +18,9 @@ export interface WorkspaceData {
     requests: TaskRequest[];
     approvals: Approval[];
     findings: Finding[];
+    /** null until they have loaded once. */
+    assets: Asset[] | null;
+    assetsFailed: boolean;
     credits: Credits | null;
     workflow: Workflow | null;
     /** False until the task list has loaded, or failed, once. */
@@ -31,6 +34,8 @@ export function useWorkspace(workspaceId: string): WorkspaceData {
     const [threads, setThreads] = useState<Thread[]>([]);
     const [approvals, setApprovals] = useState<Approval[]>([]);
     const [findings, setFindings] = useState<Finding[] | null>(null);
+    const [assets, setAssets] = useState<Asset[] | null>(null);
+    const [assetsFailed, setAssetsFailed] = useState(false);
     const [credits, setCredits] = useState<Credits | null>(null);
     const [workflow, setWorkflow] = useState<Workflow | null>(null);
     const [status, setStatus] = useState<'loading' | 'ready' | 'failed'>('loading');
@@ -56,6 +61,7 @@ export function useWorkspace(workspaceId: string): WorkspaceData {
         );
         apply(api.approvals(workspaceId), setApprovals);
         apply(api.findings(workspaceId), setFindings);
+        apply(api.assets(workspaceId), (a) => { setAssets(a); setAssetsFailed(false); }, () => setAssetsFailed(true));
         apply(api.credits(workspaceId), setCredits);
         apply(api.workflow(workspaceId), setWorkflow);
     }, [workspaceId]);
@@ -95,7 +101,7 @@ export function useWorkspace(workspaceId: string): WorkspaceData {
     }, [requests.length]);
 
     return {
-        threads, groups, requests, approvals, credits, workflow, refresh,
+        threads, groups, requests, approvals, assets, assetsFailed, credits, workflow, refresh,
         findings: findings ?? NONE,
         findingsLoaded: findings !== null,
         loaded: status !== 'loading',

@@ -798,13 +798,20 @@ impl ApiClient {
     // plain REST. This is the CLI's only real GraphQL client.
 
     async fn graphql_query(&self, query: &str) -> Result<serde_json::Value> {
-        let url = format!("{}/api/public/graphql/", self.profile.http_base()?);
+        self.graphql(query, serde_json::json!({})).await
+    }
+
+    /// The public GraphQL API. Its answer as it came: errors are in `errors`.
+    pub async fn graphql(&self, query: &str, variables: serde_json::Value) -> Result<serde_json::Value> {
+        // Browser sign-in stores the origin with "/api" on it.
+        let base = self.profile.http_base()?;
+        let url = format!("{}/api/public/graphql/", base.trim_end_matches("/api"));
         let resp = self
             .http
             .post(&url)
             .header("Authorization", format!("token {}", self.profile.master_key))
             .header("Accept", "application/json")
-            .json(&serde_json::json!({ "query": query }))
+            .json(&serde_json::json!({ "query": query, "variables": variables }))
             .timeout(std::time::Duration::from_secs(20))
             .send()
             .await

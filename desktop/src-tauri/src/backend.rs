@@ -195,6 +195,10 @@ fn slim(mut e: Value) -> Option<Value> {
     Some(e)
 }
 
+fn is_evidence(id: &str) -> bool {
+    id.strip_prefix("ev-").is_some_and(|hash| hash.len() == 12 && hash.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
+}
+
 /// A run that isn't there is named; a server older than this has no such address.
 fn why_not_resumed(e: String) -> String {
     if e.contains("404") && !e.contains("Run not found") {
@@ -486,6 +490,54 @@ impl Backend {
         self.chats.attach(target).await.map_err(|e| format!("Couldn't connect to the task: {e:#}"))
     }
 
+    async fn graphql(&self, query: &str, variables: Value) -> Res<Value> {
+        let mut said = self.api()?.graphql(query, variables).await.map_err(text)?;
+        if let Some(why) = said["errors"][0]["message"].as_str() {
+            return Err(why.to_string());
+        }
+        Ok(said["data"].take())
+    }
+
+    pub async fn assets(&self, workspace_id: &str) -> Res<Vec<Value>> {
+        const PAGE: usize = 200;
+        const QUERY: &str = "query($w: UUID!, $p: Int) { workspaceAssets(workspaceId: $w, page: $p, pageSize: 200) { id name type typeLabel target sensitivity sensitivityLabel created } }";
+        let workspace = uuid(workspace_id)?;
+        let mut all = Vec::new();
+        // More than this is nothing to page through by hand.
+        for page in 1..=10 {
+            let mut got = self.graphql(QUERY, json!({"w": workspace, "p": page})).await?;
+            let Value::Array(rows) = got["workspaceAssets"].take() else { break };
+            let count = rows.len();
+            all.extend(rows);
+            if count < PAGE {
+                break;
+            }
+        }
+        Ok(all)
+    }
+
+    /// A finding's evidence as its author wrote it. The list of findings leaves it out.
+    pub async fn finding_evidence(&self, finding_id: i64) -> Res<String> {
+        const QUERY: &str = "query($o: UUID!, $q: String) { allBugs(organizationId: $o, searchQuery: $q, pageSize: 1) { objects { id evidence } } }";
+        let org = self.profile().org_id;
+        let got = self.graphql(QUERY, json!({"o": org, "q": format!("id = {finding_id}")})).await?;
+        let mut evidence = got["allBugs"]["objects"][0]["evidence"].clone();
+        trim(&mut evidence);
+        Ok(evidence.as_str().unwrap_or("").to_string())
+    }
+
+    pub async fn evidence(&self, workspace_id: &str, refs: &[String]) -> Res<Value> {
+        let workspace = uuid(workspace_id)?;
+        let refs: Vec<&str> = refs.iter().map(String::as_str).filter(|r| is_evidence(r)).take(200).collect();
+        if refs.is_empty() {
+            return Ok(json!({"evidence": {}}));
+        }
+        let path = format!("/cli/evidence/?workspace_id={workspace}&refs={}", refs.join(","));
+        let mut found = self.api()?.cli_json("GET", &path, None).await.map_err(text)?;
+        trim(&mut found);
+        Ok(found)
+    }
+
     pub fn task_url(&self, thread_id: &str) -> Res<String> {
         let profile = self.profile();
         let base = profile.http_base().map_err(text)?;
@@ -657,6 +709,14 @@ impl Backend {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_evidence_ids_are_asked_for() {
+        assert!(is_evidence("ev-4177d6f32c5a"));
+        for bad in ["ev-", "ev-4177d6f32c5", "ev-4177d6f32c5a&x=1", "EV-4177d6f32c5a", "sai-ev-b9"] {
+            assert!(!is_evidence(bad), "{bad}");
+        }
+    }
 
     #[test]
     fn an_older_server_sends_to_the_web() {

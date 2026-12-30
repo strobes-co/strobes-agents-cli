@@ -1,6 +1,6 @@
 /** Where to go: the workspace's pages, other workspaces, recent tasks, the organization. */
 
-import { Add, ChevronSort, Debug, Home, Search } from '@carbon/icons-react';
+import { Add, ChevronSort, Debug, Home, Network_3, Search } from '@carbon/icons-react';
 import { motion } from 'motion/react';
 import React, { useState } from 'react';
 import { api, type Run, type Session, type Thread, type Workspace } from '../api';
@@ -24,10 +24,11 @@ interface SidebarProps {
     runs: Run[];
     recent: Thread[];
     selected: string | null;
-    page: 'home' | 'findings' | 'task';
+    page: 'home' | 'findings' | 'assets' | 'task';
     activeThreadId: string | null;
     findingCount: number;
-    onPage: (page: 'home' | 'findings') => void;
+    assetCount: number;
+    onPage: (page: 'home' | 'findings' | 'assets') => void;
     onSelect: (id: string) => void;
     onTask: (workspaceId: string, threadId: string) => void;
     onNewTask: () => void;
@@ -89,6 +90,9 @@ const Sidebar: React.FC<SidebarProps> = (props) => {
                 </button>
                 <button type="button" className="nav" aria-current={page === 'findings' || undefined} disabled={!selected} onClick={() => props.onPage('findings')}>
                     {page === 'findings' && <Mark />}<Debug size={16} /><span>Findings</span>{props.findingCount > 0 && <em><Count value={props.findingCount} /></em>}
+                </button>
+                <button type="button" className="nav" aria-current={page === 'assets' || undefined} disabled={!selected} onClick={() => props.onPage('assets')}>
+                    {page === 'assets' && <Mark />}<Network_3 size={16} /><span>Assets</span>{props.assetCount > 0 && <em><Count value={props.assetCount} /></em>}
                 </button>
                 <button type="button" className="nav" onClick={props.onSearch}><Search size={16} /><span>Search</span><kbd>⌘K</kbd></button>
             </nav>

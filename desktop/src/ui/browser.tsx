@@ -364,6 +364,15 @@ export function useBrowsers(workspaceId: string): { browsers: BrowserInfo[] | nu
     return { browsers, reload };
 }
 
+/** Closed ones, to open again with the sign-ins they kept. */
+const Saved: React.FC<{ names: string[]; opening: string; onOpen: (name: string) => void }> = ({ names, opening, onOpen }) =>
+    names.length === 0 ? null : (
+        <div className="browsers__saved">
+            <h3>Used before</h3>
+            {names.map((n) => <button key={n} type="button" className="row" disabled={!!opening} onClick={() => onOpen(n)}><Screen size={16} /><span className="row__title">{called(n)}</span><span className="row__meta">{opening === n ? 'Opening' : 'Open'}</span></button>)}
+        </div>
+    );
+
 /** A new one, or one used before, with the sign-ins it kept. */
 const NewBrowser: React.FC<{ workspaceId: string; open: boolean; names: string[]; onClose: () => void; onOpened: (name: string) => void }> = ({ workspaceId, open, names, onClose, onOpened }) => {
     const [name, setName] = useState('');
@@ -394,12 +403,7 @@ const NewBrowser: React.FC<{ workspaceId: string; open: boolean; names: string[]
             <form onSubmit={(e) => { e.preventDefault(); if (wanted && !isTaken && !opening) void start(wanted); }}>
                 <label className="field"><span>Name</span><input autoFocus maxLength={40} placeholder="Customer B" value={name} onChange={(e) => setName(e.target.value)} /></label>
                 {isTaken && <p className="noted noted--error">There is one with this name already.</p>}
-                {saved.length > 0 && (
-                    <div className="browsers__saved">
-                        <h3>Used before</h3>
-                        {saved.map((n) => <button key={n} type="button" className="row" disabled={!!opening} onClick={() => void start(n)}><Screen size={16} /><span className="row__title">{called(n)}</span><span className="row__meta">{opening === n ? 'Opening' : 'Open'}</span></button>)}
-                    </div>
-                )}
+                <Saved names={saved} opening={opening} onOpen={(n) => void start(n)} />
                 <p className="faint">Tell an agent the name to have it work in that browser.</p>
                 <div className="dialog__actions">
                     <Button look="line" onClick={onClose}>Cancel</Button>
@@ -414,11 +418,17 @@ const BrowserPanel: React.FC<{ workspaceId: string; browsers: BrowserInfo[] | nu
     const [picked, setPicked] = useState('');
     const [isNew, setIsNew] = useState(false);
     const [isAllShown, setIsAllShown] = useState(false);
-    const [isOpening, setIsOpening] = useState(false);
+    const [opening, setOpening] = useState('');
+    const [saved, setSaved] = useState<string[]>([]);
     const { fail } = useToasts();
-    const start = () => {
-        setIsOpening(true);
-        void api.browserOpen(workspaceId, 'default').then(onReload, fail).finally(() => setIsOpening(false));
+    const isNone = browsers?.length === 0;
+    useEffect(() => {
+        // The main one has the button.
+        if (isNone) void api.browserSaved(workspaceId).then((names) => setSaved(names.filter((n) => n !== 'default')), () => setSaved([]));
+    }, [isNone, workspaceId]);
+    const start = (name: string) => {
+        setOpening(name);
+        void api.browserOpen(workspaceId, name).then(onReload, fail).finally(() => setOpening(''));
     };
     if (!browsers) return <Loading label="Looking for browsers" />;
     const open = browsers.find((b) => b.name === picked) ?? browsers[browsers.length - 1];
@@ -452,10 +462,8 @@ const BrowserPanel: React.FC<{ workspaceId: string; browsers: BrowserInfo[] | nu
                 <div className="empty">
                     <Screen size={32} />
                     <p>When an agent opens a browser on this computer, it shows here. You can watch it work, or click and type in it yourself.</p>
-                    <div className="actions">
-                        <Button look="line" disabled={isOpening} onClick={start}>{isOpening ? 'Opening' : 'Open a browser'}</Button>
-                        <Button onClick={() => setIsNew(true)}>Open another one</Button>
-                    </div>
+                    <Button look="line" disabled={!!opening} onClick={() => start('default')}>{opening === 'default' ? 'Opening' : 'Open a browser'}</Button>
+                    <Saved names={saved} opening={opening} onOpen={start} />
                 </div>
             )}
             <NewBrowser workspaceId={workspaceId} open={isNew} names={browsers.map((b) => b.name)} onClose={() => setIsNew(false)} onOpened={(n) => { setPicked(n); setIsAllShown(false); onReload(); }} />

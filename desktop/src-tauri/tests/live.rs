@@ -25,12 +25,22 @@ async fn everything_the_window_reads() {
         app.list(what, None).await.unwrap_or_else(|e| panic!("{what}: {e}"));
     }
     let mut seen = (0, 0, 0);
+    // Assets, findings with evidence, records that evidence cites.
+    let mut proof = (0, 0, 0);
     // The task that takes longest to open: (milliseconds, events).
     let mut slowest = (0, 0);
     for ws in workspaces.as_array().unwrap().iter().take(6) {
         let id = ws["id"].as_str().unwrap();
         for what in ["findings", "approvals", "credits", "workflow"] {
             app.list(what, Some(id)).await.unwrap_or_else(|e| panic!("{what}: {e}"));
+        }
+        proof.0 += app.assets(id).await.unwrap_or_else(|e| panic!("assets: {e}")).len();
+        for finding in app.list("findings", Some(id)).await.unwrap().as_array().unwrap().iter().take(3) {
+            let text = app.finding_evidence(finding["id"].as_i64().unwrap()).await.unwrap_or_else(|e| panic!("evidence: {e}"));
+            let refs: Vec<String> = text.split(|c: char| !c.is_ascii_alphanumeric() && c != '-').filter(|w| w.starts_with("ev-")).map(String::from).collect();
+            let found = app.evidence(id, &refs).await.unwrap_or_else(|e| panic!("records: {e}"));
+            proof.1 += usize::from(!text.is_empty());
+            proof.2 += found["evidence"].as_object().map_or(0, |o| o.len());
         }
         for thread in app.list("threads", Some(id)).await.unwrap().as_array().unwrap().iter().take(4) {
             seen.0 += 1;
@@ -45,6 +55,6 @@ async fn everything_the_window_reads() {
             seen.2 += 1;
         }
     }
-    println!("{} workspaces, {} tasks, {} events, {} files; slowest task {slowest:?}", workspaces.as_array().unwrap().len(), seen.0, seen.1, seen.2);
+    println!("{} workspaces, {} tasks, {} events, {} files; slowest task {slowest:?}; {proof:?} assets, evidence, records", workspaces.as_array().unwrap().len(), seen.0, seen.1, seen.2);
     assert!(app.chats.attached().is_empty(), "reading attached to a task");
 }

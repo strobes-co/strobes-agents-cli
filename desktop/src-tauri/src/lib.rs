@@ -212,6 +212,22 @@ fn open_link(handle: AppHandle, url: String) -> Res<()> {
     open_url(&handle, &url)
 }
 
+#[tauri::command]
+async fn assets(app: App<'_>, workspace_id: String) -> Res<Vec<Value>> {
+    app.assets(&workspace_id).await
+}
+
+#[tauri::command]
+async fn finding_evidence(app: App<'_>, finding_id: i64) -> Res<String> {
+    app.finding_evidence(finding_id).await
+}
+
+/// The records behind evidence ids an agent cites.
+#[tauri::command]
+async fn evidence(app: App<'_>, workspace_id: String, refs: Vec<String>) -> Res<Value> {
+    app.evidence(&workspace_id, &refs).await
+}
+
 /// The same task in the web console.
 #[tauri::command]
 fn open_task_on_web(app: App<'_>, handle: AppHandle, thread_id: String) -> Res<()> {
@@ -553,6 +569,9 @@ pub fn run() {
             open_link,
             open_folder,
             open_task_on_web,
+            assets,
+            finding_evidence,
+            evidence,
             resume_run,
             set_hide_browser,
             stop_all,

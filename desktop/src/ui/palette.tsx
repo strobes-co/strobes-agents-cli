@@ -1,9 +1,10 @@
 /** ⌘K: go anywhere by typing. */
 
-import { Chat, Debug, Folder, Return, Search } from '@carbon/icons-react';
+import { Chat, Debug, Folder, Network_3, Return, Search } from '@carbon/icons-react';
 import { motion } from 'motion/react';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import type { Finding, Thread, Workspace } from '../api';
+import type { Asset, Finding, Thread, Workspace } from '../api';
+import { assetName, assetType } from '../model/assets';
 import { taskTitle } from '../model/tasks';
 import { Dialog } from './kit';
 import { pop } from './motion';
@@ -15,13 +16,15 @@ interface PaletteProps {
     workspaces: Workspace[];
     tasks: Thread[];
     findings: Finding[];
+    assets: Asset[];
+    onAsset: (id: number) => void;
     onClose: () => void;
     onWorkspace: (id: string) => void;
     onTask: (workspaceId: string, threadId: string) => void;
     onFinding: (id: number) => void;
 }
 
-const Results: React.FC<PaletteProps> = ({ workspaces, tasks, findings, onClose, onWorkspace, onTask, onFinding }) => {
+const Results: React.FC<PaletteProps> = ({ workspaces, tasks, findings, assets, onAsset, onClose, onWorkspace, onTask, onFinding }) => {
     const [query, setQuery] = useState('');
     const [at, setAt] = useState(0);
     const list = useRef<HTMLDivElement>(null);
@@ -38,8 +41,9 @@ const Results: React.FC<PaletteProps> = ({ workspaces, tasks, findings, onClose,
             { label: 'Tasks', items: tasks.filter((t) => t.workspace_id && has(taskTitle(t.title))).slice(0, PER_GROUP).map((t) => ({ key: t.id, icon: <Chat size={16} />, text: taskTitle(t.title), hint: names.get(t.workspace_id!) ?? '', go: () => onTask(t.workspace_id!, t.id) })) },
             { label: 'Workspaces', items: workspaces.filter((w) => has(w.name)).slice(0, PER_GROUP).map((w) => ({ key: w.id, icon: <Folder size={16} />, text: w.name, hint: '', go: () => onWorkspace(w.id) })) },
             { label: 'Findings', items: found.slice(0, PER_GROUP).map(({ f, hint }) => ({ key: `f${f.id}`, icon: <Debug size={16} />, text: f.title, hint, go: () => onFinding(f.id) })) },
+            { label: 'Assets', items: words.length === 0 ? [] : assets.filter((a) => has(`${assetName(a)} ${a.target ?? ''}`)).slice(0, PER_GROUP).map((a) => ({ key: `a${a.id}`, icon: <Network_3 size={16} />, text: assetName(a), hint: assetType(a), go: () => onAsset(a.id) })) },
         ].filter((g) => g.items.length > 0);
-    }, [query, workspaces, tasks, findings, onTask, onWorkspace, onFinding]);
+    }, [query, workspaces, tasks, findings, assets, onTask, onWorkspace, onFinding, onAsset]);
     const items = groups.flatMap((g) => g.items);
     const now = Math.min(at, items.length - 1);
     useEffect(() => {
@@ -57,7 +61,7 @@ const Results: React.FC<PaletteProps> = ({ workspaces, tasks, findings, onClose,
                     role="combobox"
                     aria-expanded
                     aria-controls="palette"
-                    placeholder="Search workspaces, tasks and findings"
+                    placeholder="Search workspaces, tasks, findings and assets"
                     value={query}
                     onChange={(e) => { setQuery(e.target.value); setAt(0); }}
                     onKeyDown={(e) => {

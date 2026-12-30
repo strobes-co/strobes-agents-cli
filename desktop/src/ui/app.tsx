@@ -1,8 +1,10 @@
 import { AnimatePresence, motion, MotionConfig } from 'motion/react';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { api, EXPIRED, Failure, onChat, type Finding, type Run, type Session, type Thread, type Workspace } from '../api';
+import { api, EXPIRED, Failure, onChat, type Asset, type Finding, type Run, type Session, type Thread, type Workspace } from '../api';
+import Assets from './assets';
 import Boundary from './boundary';
 import { useBrowsers } from './browser';
+import { EvidenceProvider } from './evidence';
 import Findings from './findings';
 import Home from './home';
 import { Button, Confirm } from './kit';
@@ -16,10 +18,11 @@ import SignIn from './sign-in';
 import TaskPage from './task-page';
 import { ToastProvider, useToasts } from './toasts';
 import { Loading } from './turns';
+import { withSuggestion } from '../model/tasks';
 import { forgetTranscripts } from './use-transcript';
 import { useAttached, useJobs, useWorkspace } from './use-workspace';
 
-type Page = { kind: 'home' } | { kind: 'findings'; id: number | null } | { kind: 'task'; id: string };
+type Page = { kind: 'home' } | { kind: 'findings'; id: number | null } | { kind: 'assets'; id: number | null } | { kind: 'task'; id: string };
 
 type Draft = string | ((now: string) => string);
 
@@ -82,12 +85,13 @@ interface WorkspaceViewProps {
     onPage: (page: Page) => void;
     onView: (view: PanelView | null) => void;
     onFindings: (findings: Finding[]) => void;
+    onAssets: (assets: Asset[]) => void;
     onSettings: () => void;
     hasBrowserWindow: boolean;
 }
 
 /** Keyed by workspace, so nothing of one shows in the next. */
-const WorkspaceView: React.FC<WorkspaceViewProps> = ({ workspace, page, draft, view, onDraft, onPage, onView, onFindings, onSettings, hasBrowserWindow }) => {
+const WorkspaceView: React.FC<WorkspaceViewProps> = ({ workspace, page, draft, view, onDraft, onPage, onView, onFindings, onAssets, onSettings, hasBrowserWindow }) => {
     const data = useWorkspace(workspace.id);
     const attached = useAttached();
     const jobs = useJobs();
@@ -116,9 +120,14 @@ const WorkspaceView: React.FC<WorkspaceViewProps> = ({ workspace, page, draft, v
     }, [browsers, isOver, onView]);
     const toFinding = useCallback((id: number) => onPage({ kind: 'findings', id }), [onPage]);
     useEffect(() => onFindings(data.findings), [data.findings, onFindings]);
+    useEffect(() => onAssets(data.assets ?? []), [data.assets, onAssets]);
+    const toAsset = useCallback((target: string) => {
+        const asset = data.assets?.find((a) => a.target === target) ?? data.assets?.find((a) => a.name === target);
+        return asset && (() => onPage({ kind: 'assets', id: asset.id }));
+    }, [data.assets, onPage]);
     const showsFull = isFull && !!view && !isOver;
     return (
-        <>
+        <EvidenceProvider workspaceId={workspace.id}>
             <motion.section className="main" aria-label={workspace.name} inert={showsFull} initial={false} animate={{ opacity: showsFull ? 0 : 1, flexGrow: showsFull ? 0 : 1 }} transition={slide}>
                 <AnimatePresence mode="wait" initial={false}>
                     <motion.div key={page.kind === 'task' ? page.id : page.kind} className="page" variants={pageMotion} initial="hidden" animate="shown" exit="gone">
@@ -127,9 +136,19 @@ const WorkspaceView: React.FC<WorkspaceViewProps> = ({ workspace, page, draft, v
                             <TaskPage workspaceId={workspace.id} threadId={page.id} data={data} isAttached={attached.includes(page.id)} onOpen={open} onFinding={toFinding} />
                         ) : (
                             <>
-                                <header className="head" data-tauri-drag-region><h1 title={workspace.name}>{page.kind === 'home' ? workspace.name : 'Findings'}</h1></header>
+                                <header className="head" data-tauri-drag-region><h1 title={workspace.name}>{page.kind === 'home' ? workspace.name : page.kind === 'assets' ? 'Assets' : 'Findings'}</h1></header>
                                 {page.kind === 'findings' ? (
-                                    <Findings workspaceId={workspace.id} findings={data.findings} loaded={data.findingsLoaded} selected={page.id} onSelect={(id) => onPage({ kind: 'findings', id })} />
+                                    <Findings workspaceId={workspace.id} findings={data.findings} loaded={data.findingsLoaded} selected={page.id} onSelect={(id) => onPage({ kind: 'findings', id })} onAsset={toAsset} />
+                                ) : page.kind === 'assets' ? (
+                                    <Assets
+                                        assets={data.assets}
+                                        failed={data.assetsFailed}
+                                        findings={data.findings}
+                                        selected={page.id}
+                                        onSelect={(id) => onPage({ kind: 'assets', id })}
+                                        onFinding={toFinding}
+                                        onTest={(text) => { onDraft((now) => withSuggestion(now, text)); onPage({ kind: 'home' }); }}
+                                    />
                                 ) : (
                                     <Home workspaceId={workspace.id} data={data} text={draft} onText={onDraft} onOpen={open} onFindings={(f) => onPage({ kind: 'findings', id: f?.id ?? null })} />
                                 )}
@@ -157,7 +176,7 @@ const WorkspaceView: React.FC<WorkspaceViewProps> = ({ workspace, page, draft, v
                 onClose={() => { setIsFull(false); onView(null); }}
             />
             <Rail view={view} data={data} jobs={jobs} hasBrowser={!!browsers?.length} onView={onView} onSettings={onSettings} />
-        </>
+        </EvidenceProvider>
     );
 };
 
@@ -175,6 +194,7 @@ const Main: React.FC<{ session: Session; onSession: (s: Session) => void; onAddP
     selectedRef.current = selected;
     const [view, setView] = useState<PanelView | null>(savedPanel);
     const [findings, setFindings] = useState<Finding[]>([]);
+    const [assets, setAssets] = useState<Asset[]>([]);
     const [overlay, setOverlay] = useState<'search' | 'settings' | null>(null);
     const { runs, recent } = useActivity();
 
@@ -222,6 +242,7 @@ const Main: React.FC<{ session: Session; onSession: (s: Session) => void; onAddP
         setPage(next);
         if (id === selected) return;
         setFindings([]);
+        setAssets([]);
         setSelected(id);
         // Only remembers the order; nothing to say when that fails.
         void api.openedWorkspace(id).catch(() => undefined);
@@ -283,7 +304,8 @@ const Main: React.FC<{ session: Session; onSession: (s: Session) => void; onAddP
                 page={page.kind}
                 activeThreadId={page.kind === 'task' ? page.id : null}
                 findingCount={findings.length}
-                onPage={(p) => setPage(p === 'home' ? { kind: 'home' } : { kind: 'findings', id: null })}
+                assetCount={assets.length}
+                onPage={(p) => setPage(p === 'home' ? { kind: 'home' } : { kind: p, id: null })}
                 onSelect={go}
                 onTask={openTask}
                 onNewTask={newTask}
@@ -303,6 +325,7 @@ const Main: React.FC<{ session: Session; onSession: (s: Session) => void; onAddP
                     onPage={setPageHere}
                     onView={show}
                     onFindings={setFindings}
+                    onAssets={setAssets}
                     onSettings={() => setOverlay('settings')}
                     hasBrowserWindow={!session.hideBrowser}
                 />
@@ -326,6 +349,8 @@ const Main: React.FC<{ session: Session; onSession: (s: Session) => void; onAddP
                 workspaces={workspaces ?? []}
                 tasks={recent}
                 findings={findings}
+                assets={assets}
+                onAsset={(id) => setPage({ kind: 'assets', id })}
                 onClose={() => setOverlay(null)}
                 onWorkspace={go}
                 onTask={openTask}

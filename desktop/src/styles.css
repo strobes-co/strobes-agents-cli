@@ -547,6 +547,39 @@ button.row[aria-current]:not(:has(.row__mark)), .row__mark { background: var(--s
 .findings__one { flex: 1; min-width: 0; padding: 16px 24px 48px; overflow: hidden auto; }
 .findings__one > * { max-width: 720px; }
 .findings__one h2 { margin: 16px 0 4px; font-size: 20px; font-weight: 400; line-height: 1.4; letter-spacing: 0; }
+.cite { display: inline-flex; align-items: baseline; gap: 6px; max-width: min(100%, 360px); padding: 0 6px; vertical-align: bottom; color: var(--cds-link-primary); font: 12px/20px var(--mono); background: var(--layer); border: 1px solid var(--line-2); }
+.cite > span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+button.cite:hover { background: var(--hover); border-color: var(--strong); }
+.cite--gone { color: var(--text-3); text-decoration: line-through; }
+.status { flex: none; color: var(--text-2); font: 12px/16px var(--mono); }
+.status--good { color: var(--cds-support-success); }
+.status--refused { color: var(--yellow); }
+.status--broken { color: var(--red); }
+.evidence { margin: 0; padding: 0; list-style: none; border-top: 1px solid var(--line-2); }
+.evidence li { border-bottom: 1px solid var(--line-2); }
+.evidence .row { min-height: 40px; padding: 0 8px; }
+.evidence .row__title { font: 12px/20px var(--mono); text-align: start; }
+.evidence .row > svg { flex: none; color: var(--text-3); }
+.evidence__gone { display: flex; align-items: center; gap: 12px; min-height: 40px; padding: 0 8px; color: var(--text-3); font: 12px/20px var(--mono); }
+.evidence__gone small { margin-inline-start: auto; font-family: var(--sans, inherit); }
+.dialog--evidence { gap: 0; width: min(880px, 100%); max-height: 88vh; padding: 0; overflow: hidden; }
+.dialog--evidence > header { display: flex; flex: none; align-items: flex-start; gap: 12px; padding: 16px; border-bottom: 1px solid var(--line-2); }
+.dialog--evidence > header > svg { flex: none; margin-top: 2px; color: var(--text-2); }
+.dialog--evidence > header > div { flex: 1; min-width: 0; }
+.dialog--evidence h2 { display: flex; align-items: baseline; gap: 12px; font-size: 16px; line-height: 24px; overflow-wrap: anywhere; }
+.dialog--evidence h2.mono { font: 14px/20px var(--mono); }
+.dialog--evidence header p { margin-top: 4px; color: var(--text-3); font-size: 12px; overflow-wrap: anywhere; }
+.dialog--evidence nav { display: flex; flex: none; align-items: center; color: var(--text-3); font-size: 12px; white-space: nowrap; }
+.evidence__body { display: flex; flex-direction: column; gap: 8px; padding: 16px; overflow: auto; }
+.evidence__body h3 { margin-top: 8px; color: var(--text-3); font-size: 12px; font-weight: 400; }
+.evidence__body h3:first-child { margin-top: 0; }
+.evidence__body .code { flex: none; background: var(--bg); }
+.evidence__body .code pre { font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.findings__asset button { color: var(--cds-link-primary); text-align: start; overflow-wrap: anywhere; }
+.findings__asset button:hover { text-decoration: underline; }
+.findings__one h4 { margin: 24px 0 8px; color: var(--text-3); font-size: 12px; font-weight: 400; }
+.findings__one .loading { padding: 0; }
+.evidence .row--said .row__title { font: inherit; }
 .findings__one h3 { margin: 32px 0 8px; font-size: 16px; line-height: 1.5; letter-spacing: 0; }
 .findings__asset { margin-bottom: 24px; color: var(--text-3); overflow-wrap: anywhere; }
 .tags { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
@@ -599,6 +632,9 @@ button.row[aria-current]:not(:has(.row__mark)), .row__mark { background: var(--s
 .browsers__all { display: grid; flex: 1; grid-template-columns: repeat(auto-fit, minmax(min(420px, 100%), 1fr)); grid-auto-rows: minmax(280px, 1fr); gap: 1px; min-height: 0; overflow: auto; background: var(--line); }
 .browsers__all .browsers__view { background: var(--bg); }
 .browsers__view h3 { padding: 8px 16px; font-size: 12px; }
+.empty .browsers__saved { width: min(320px, 100%); margin-top: 8px; }
+.empty .browsers__saved .row { background: var(--layer); }
+.empty .browsers__saved .row:hover { background: var(--hover); }
 .browsers__saved h3 { margin-bottom: 8px; color: var(--text-3); font-size: 12px; font-weight: 400; }
 .browsers__saved .row { background: var(--layer-2); }
 .browser { display: flex; flex: 1; flex-direction: column; min-height: 0; }

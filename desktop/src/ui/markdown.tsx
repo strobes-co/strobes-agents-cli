@@ -5,9 +5,12 @@ import React from 'react';
 import Markdown, { type Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { api } from '../api';
+import { citeEvidence } from '../model/evidence';
 import { CodeBlock } from './code';
+import { EvidenceRef } from './evidence';
 
-const components: Components = {
+const components = {
+    'evidence-ref': ({ id }: { id: string }) => <EvidenceRef id={id} />,
     a: ({ href, children }) => (
         <a
             href={href}
@@ -36,11 +39,11 @@ const components: Components = {
             <table>{children}</table>
         </div>
     ),
-};
+} as Components;
 
 const Md: React.FC<{ text: string }> = ({ text }) => (
     <div className="md">
-        <Markdown remarkPlugins={[remarkGfm]} components={components}>
+        <Markdown remarkPlugins={[remarkGfm]} rehypePlugins={[citeEvidence]} components={components}>
             {text}
         </Markdown>
     </div>

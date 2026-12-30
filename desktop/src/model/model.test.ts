@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import type { Approval, Finding, SavedEvent, Thread } from '../api';
+import type { Approval, Asset, Finding, SavedEvent, Thread } from '../api';
+import { assetName, assetType, findingsOn, sortAssets } from './assets';
 import { parsePairs, splitCommand } from './command';
 import { explain } from './errors';
+import { citeEvidence, labelOf, refsIn, toneOf, type Evidence } from './evidence';
 import { buildFeed } from './feed';
 import { groupTasks, listRequests, openState, shortAge, tasksSentence } from './tasks';
 import { appendLive, buildTranscript, mergeEvents, nextAfterSeq, pruneLive, splitWork, stepsSummary, toTurns } from './transcript';
@@ -146,6 +148,50 @@ describe('live text', () => {
         expect(live).toHaveLength(2);
         expect(pruneLive(live, [ev('message.segment.completed', { text: 'Hello' })])).toMatchObject([{ text: 'Other' }]);
         expect(pruneLive(live, [ev('run.started')])).toBe(live);
+    });
+});
+
+describe('assets', () => {
+    const asset = (id: number, name: string, target: string | null, type = 1): Asset => ({ id, name, target, type, typeLabel: type > 7 ? `Type ${type}` : 'Web', sensitivity: 2, sensitivityLabel: 'Medium', created: null });
+    const finding = (id: number, on: string | null, severity: number) => ({ id, title: `f${id}`, severity, severity_label: '', state_label: '', cvss: null, asset: on, description: '', mitigation: '', created: null }) as Finding;
+
+    it('come with what was found on them, the worst first', () => {
+        const all = [asset(1, 'Quiet', 'https://quiet'), asset(2, 'Shop', 'https://shop'), asset(3, 'repo', null)];
+        const found = [finding(1, 'https://shop', 2), finding(2, 'https://shop', 5), finding(3, 'repo', 3), finding(4, null, 5), finding(5, 'Shop', 4)];
+        expect(findingsOn(all[1], found).map((f) => f.id)).toEqual([2, 1]);
+        expect(sortAssets(all, found).map((a) => a.asset.id)).toEqual([2, 3, 1]);
+    });
+
+    it('are named, whatever is missing', () => {
+        expect([asset(1, 'a', 'b'), asset(1, '', 'b'), asset(7, ' ', null)].map(assetName)).toEqual(['a', 'b', 'Asset 7']);
+        expect([1, 24, 77].map((t) => assetType(asset(1, 'x', null, t)))).toEqual(['Web', 'Virtual machine', 'Other']);
+    });
+});
+
+describe('evidence', () => {
+    const [a, b] = ['ev-4177d6f32c5a', 'ev-60591b17bc7f'];
+    const el = (tagName: string, ...children: unknown[]) => ({ type: 'element', tagName, children });
+    const say = (value: string) => ({ type: 'text', value });
+
+    it('finds each id once, in order, and nothing that only looks alike', () => {
+        expect(refsIn(`x (${b}), ${a} and ${b}`, undefined, 'sai-ev-b9 ev-123 ev-4177d6f32c5a99')).toEqual([b, a]);
+    });
+
+    it('is linked where it is cited, but not inside a block of code', () => {
+        const tree = el('root', el('p', say(`Sent (${a}).`), el('code', say(b)), el('code', say(`GET /x ${b}`))), el('pre', el('code', say(a))));
+        citeEvidence()(tree);
+        expect(JSON.stringify(tree)).toBe(JSON.stringify(el('root',
+            el('p', say('Sent ('), { type: 'element', tagName: 'evidence-ref', properties: { id: a }, children: [] }, say(').'),
+                { type: 'element', tagName: 'evidence-ref', properties: { id: b }, children: [] },
+                el('code', say('GET /x ')), { type: 'element', tagName: 'evidence-ref', properties: { id: b }, children: [] }),
+            el('pre', el('code', say(a))))));
+    });
+
+    it('is called by what was sent, or by its title', () => {
+        const e = { kind: 'http_history', method: 'post', url: 'https://a.example.com/v1/x?y=1', title: 't' } as Evidence;
+        expect(labelOf(e)).toBe('POST /v1/x?y=1');
+        expect(labelOf({ ...e, kind: 'code_review', method: null, url: null, title: 'auth.py:12' })).toBe('auth.py:12');
+        expect([200, 302, 403, 500, null].map(toneOf)).toEqual(['good', 'moved', 'refused', 'broken', '']);
     });
 });
 

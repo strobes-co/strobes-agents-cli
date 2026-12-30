@@ -3,6 +3,7 @@
 import { Channel, invoke as call } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { explain, type Trouble } from './model/errors';
+import type { Evidence } from './model/evidence';
 
 /** Said when the server no longer takes the sign-in, whatever was asked. */
 export const EXPIRED = 'strobes:expired';
@@ -79,6 +80,18 @@ export interface Finding {
     asset: string | null;
     description: string;
     mitigation: string;
+    created: string | null;
+}
+
+/** A host, app or repository the workspace is about. */
+export interface Asset {
+    id: number;
+    name: string | null;
+    type: number;
+    typeLabel: string | null;
+    target: string | null;
+    sensitivity: number;
+    sensitivityLabel: string | null;
     created: string | null;
 }
 
@@ -247,6 +260,11 @@ export const api = {
     runs: () => list<{ runs: Run[] }>('runs').then((r) => r.runs),
     recent: () => list<Thread[]>('recent'),
 
+    assets: (workspaceId: string) => invoke<Asset[]>('assets', { workspaceId }),
+    /** Its evidence as written, which the list leaves out. */
+    findingEvidence: (findingId: number) => invoke<string>('finding_evidence', { findingId }),
+    /** What the ids name; those that name nothing are left out. */
+    evidence: (workspaceId: string, refs: string[]) => invoke<{ evidence: Record<string, Evidence> }>('evidence', { workspaceId, refs }),
     files: (workspaceId: string, folder: string) => invoke<FileEntry[]>('files', { workspaceId, folder }),
     readFile: (workspaceId: string, path: string) => invoke<string | null>('read_file', { workspaceId, path }),
     revealFile: (workspaceId: string, path: string) => invoke<void>('reveal_file', { workspaceId, path }),
