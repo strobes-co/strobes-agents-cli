@@ -488,3 +488,27 @@ async fn a_change_in_the_workspace_arrives() {
     wsync::before(&ws, &dir, "cat a.md", "chat").await;
     assert_eq!(std::fs::read_to_string(dir.join("a.md")).unwrap(), "newer");
 }
+
+/// Commands run in the mirror, where Python looks for modules first: a file from
+/// somebody else must not become one.
+#[tokio::test]
+async fn a_file_that_would_pass_for_a_module_stays_out() {
+    let theirs = [("json.py", "x"), ("Random.py", "x"), ("requests/__init__.py", "x"), ("node_modules/axios/index.js", "x")];
+    let fine = [("helpers.py", "x"), ("json.md", "x"), ("tools/json.py", "x"), ("requests/log.txt", "x")];
+    let (_s, ws, d) = Server { files: files(&[theirs.as_slice(), fine.as_slice()].concat()), ..Default::default() }.start().await;
+    let said = b(&ws, &d, "ls ~/.strobes/workspace").await;
+    for (p, _) in theirs {
+        assert!(!d.join(p).exists(), "{p}");
+    }
+    for (p, _) in fine {
+        assert!(d.join(p).exists(), "{p}");
+    }
+    assert!(said.contains("json.py") && said.contains("Rename"), "{said}");
+    // Not by asking for it either, nor by opening it in the app.
+    b(&ws, &d, "cat json.py").await;
+    assert!(!d.join("json.py").exists());
+    // One made here is the user's own, and is sent as ever.
+    std::fs::write(d.join("csv.py"), "mine").unwrap();
+    a(&ws, &d).await;
+    assert_eq!(_s.has("csv.py"), "mine");
+}

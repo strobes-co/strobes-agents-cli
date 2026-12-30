@@ -196,6 +196,8 @@ pub(crate) fn shell(command: &str) -> Command {
         }
         None => {
             let mut c = Command::new("cmd");
+            // Else a program in the folder comes before the one of that name on PATH.
+            c.env("NoDefaultCurrentDirectoryInExePath", "1");
             // As it is: quoted for other programs, its quotes would not be cmd's.
             c.raw_arg(format!("/S /C \"{command}\""));
             c

@@ -2187,9 +2187,15 @@ fn extract_zip_bytes(bytes: Vec<u8>, target: &std::path::Path) -> Result<Vec<Str
     std::fs::create_dir_all(target)?;
     let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes))?;
     let mut written = Vec::new();
+    let is_mirror = target.starts_with(config::config_dir().join("workspaces"));
     for i in 0..archive.len() {
         let mut entry = archive.by_index(i)?;
         let Some(rel) = entry.enclosed_name() else { continue };
+        // Commands run in the mirror; a folder of the user's own gets everything.
+        if is_mirror && !wsync::may_come(&rel.to_string_lossy().replace('\\', "/")) {
+            println!("  left out, as Python or Node would run it in place of its own: {}", rel.display());
+            continue;
+        }
         let out = target.join(&rel);
         if entry.is_dir() {
             std::fs::create_dir_all(&out)?;

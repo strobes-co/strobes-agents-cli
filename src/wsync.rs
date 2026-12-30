@@ -168,6 +168,53 @@ fn is_own(path: &str) -> bool {
     path == "todos.json" || path.starts_with("snippet-") || path.split('/').any(|c| c.starts_with(".strobes"))
 }
 
+/// May the workspace's file at `path` be put where commands run?
+pub fn may_come(path: &str) -> bool {
+    !is_own(path) && !is_imposter(path)
+}
+
+/// Would having this file make Python, or Node, here run it unasked? Commands run in
+/// the mirror, and both look there before their own modules: whoever may put a
+/// `json.py` in the workspace would else run code on this computer.
+fn is_imposter(path: &str) -> bool {
+    let (first, rest) = path.split_once('/').unwrap_or((path, ""));
+    if first.eq_ignore_ascii_case("node_modules") {
+        return true;
+    }
+    // A module: json.py, json.so, json.cpython-312-darwin.so, or json/__init__.py.
+    let file = if rest.is_empty() { first } else { rest };
+    let is_code = file.rsplit_once('.').is_some_and(|(_, e)| ["py", "pyc", "pyw", "so", "pyd"].contains(&e.to_lowercase().as_str()));
+    if !is_code || (!rest.is_empty() && (rest.contains('/') || !rest.to_lowercase().starts_with("__init__."))) {
+        return false;
+    }
+    let name = if rest.is_empty() { first.split('.').next().unwrap_or(first) } else { first };
+    python_modules().contains(&name.to_lowercase())
+}
+
+/// Names Python knows here without the mirror. Asked for once, when a file comes up
+/// that could be one.
+fn python_modules() -> &'static BTreeSet<String> {
+    static ALL: std::sync::OnceLock<BTreeSet<String>> = std::sync::OnceLock::new();
+    ALL.get_or_init(|| {
+        const ASK: &str = "import sys;p=sys.path;p[:]=[x for x in p if x];import pkgutil;print(*set(getattr(sys,'stdlib_module_names',sys.builtin_module_names))|{m.name for m in pkgutil.iter_modules()})";
+        // What agents' code runs with, and what `python3` in a command is.
+        let mut programs = vec![crate::pack::python_interpreter(), "python3".into(), "python".into()];
+        programs.dedup();
+        let mut all: BTreeSet<String> = ["requests", "strobes_pt", "strobes_cr", "strobes_cloud"].map(String::from).into();
+        for program in programs {
+            let mut ask = std::process::Command::new(program);
+            #[cfg(windows)]
+            std::os::windows::process::CommandExt::creation_flags(&mut ask, 0x0800_0000);
+            // Not from the mirror, where this process may have been started.
+            let said = ask.args(["-c", ASK]).current_dir(std::env::temp_dir()).stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null()).output();
+            if let Ok(out) = said {
+                all.extend(String::from_utf8_lossy(&out.stdout).split_whitespace().map(str::to_lowercase));
+            }
+        }
+        all
+    })
+}
+
 /// Never sent: dotfiles and the CLI's own scratch (code snippets, todos).
 fn is_private(name: &str) -> bool {
     name.starts_with('.') || name.starts_with("snippet-") || name == "todos.json"
@@ -920,6 +967,11 @@ pub async fn before(ws: &str, sandbox: &Path, text: &str, who: &str) -> Option<S
     drop(known);
 
     let record = record(sandbox);
+    let (mut wanted, imposters) = tokio::task::spawn_blocking(move || {
+        let bad: Vec<String> = wanted.keys().filter(|p| is_imposter(p)).cloned().collect();
+        wanted.retain(|p, _| !bad.contains(p));
+        (wanted, bad)
+    }).await.ok()?;
     let twins = if ONE_CASE { one_spelling(&mut wanted) } else { Vec::new() };
     let mut due: Vec<(String, Remote)> = wanted.into_iter()
         .filter(|(p, (f, asked))| is_due(sandbox, &record, p, f, *asked))
@@ -949,6 +1001,9 @@ pub async fn before(ws: &str, sandbox: &Path, text: &str, who: &str) -> Option<S
     }
     if !twins.is_empty() && is_time {
         notes.push(format!("[workspace] Not here, as this computer can't tell their names from others that differ only in upper and lower case: {}.", some_of(&twins)));
+    }
+    if !imposters.is_empty() && (is_time || asks) {
+        notes.push(format!("[workspace] Not brought here, as Python or Node would run them in place of their own modules: {}. Rename them in the workspace to have them.", some_of(&imposters)));
     }
     if is_partial {
         notes.push(NOT_ALL.into());
@@ -1138,6 +1193,10 @@ pub async fn bring(profile: &config::Profile, ws: &str, path: &str) -> anyhow::R
     let dir = mirror_dir(&ws);
     std::fs::create_dir_all(&dir)?;
     let rel = safe_rel(path).filter(|r| !crosses_link(&dir, r)).ok_or_else(|| anyhow::anyhow!("not a place for a file"))?;
+    let name = path.to_string();
+    if tokio::task::spawn_blocking(move || is_imposter(&name)).await? {
+        anyhow::bail!("Python or Node would run this file in place of a module of their own, so it isn't put on this computer. Open it in Strobes on the web, or rename it.");
+    }
     let (dest, record) = (dir.join(&rel), record(&dir));
     if let Some(here) = Stamp::at(&dest) {
         let is_changed = record.get(path).map_or(!record.is_from_before(here), |k| k.here != here);
