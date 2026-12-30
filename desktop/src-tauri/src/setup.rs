@@ -1,9 +1,9 @@
 //! What the app needs from this computer: macOS's permissions, Chrome and the
 //! security tools. Commands an agent runs count as the app's own to macOS, so
-//! what is refused here fails there.
+//! what is refused here fails there. Folders macOS guards are not asked for here:
+//! agents work in their own, and macOS asks when a task names one of those.
 
 use serde::Serialize;
-use std::path::Path;
 
 /// `Ask`: nobody was asked yet, as far as can be told without asking.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -39,19 +39,9 @@ pub async fn check() -> Vec<Need> {
     let mut needs = Vec::new();
     #[cfg(target_os = "macos")]
     {
-        let build = build();
-        let asked = |id: &str| crate::session::was_asked(id, &build);
-        let disk = mac::full_disk();
-        let folders = match (disk, asked("folders")) {
-            (true, _) => State::On,
-            (false, true) => blocking(mac::folders).await,
-            (false, false) => State::Ask,
-        };
-        let network = if asked("network") { blocking(mac::network).await } else { State::Ask };
-        needs.push(Need { id: "folders", state: folders });
+        let network = if crate::session::was_asked("network", &build()) { blocking(mac::network).await } else { State::Ask };
         needs.push(Need { id: "network", state: network });
         needs.push(Need { id: "notifications", state: mac::notifications().await });
-        needs.push(Need { id: "disk", state: installed(disk) });
     }
     needs.push(Need { id: "chrome", state: installed(crate::browsers::chrome().is_some()) });
     needs.push(Need { id: "tools", state: installed(strobes_core::pack::find_pack().is_some()) });
@@ -71,9 +61,9 @@ pub async fn ask(id: &str) -> Result<(), String> {
             strobes_core::pack::install(None).await.map(|_| ()).map_err(|e| format!("{e:#}"))
         }
         #[cfg(target_os = "macos")]
-        "folders" | "network" => {
+        "network" => {
             crate::session::set_asked(id, &build());
-            blocking(if id == "folders" { mac::folders } else { mac::network }).await;
+            blocking(mac::network).await;
             Ok(())
         }
         #[cfg(target_os = "macos")]
@@ -94,8 +84,6 @@ pub fn page(id: &str) -> Option<&'static str> {
         return None;
     }
     Some(match id {
-        "folders" => "x-apple.systempreferences:com.apple.preference.security?Privacy_FilesAndFolders",
-        "disk" => "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles",
         "network" => "x-apple.systempreferences:com.apple.preference.security?Privacy_LocalNetwork",
         "notifications" => "x-apple.systempreferences:com.apple.Notifications-Settings.extension?id=co.strobes.agents.desktop",
         _ => return None,
@@ -106,13 +94,6 @@ pub fn page(id: &str) -> Option<&'static str> {
 async fn blocking(look: fn() -> State) -> State {
     // Waits for as long as macOS's question is open.
     tokio::task::spawn_blocking(look).await.unwrap_or(State::Off)
-}
-
-/// Refused beats missing: not everyone has a Downloads folder.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-fn readable(folders: &[&Path]) -> State {
-    let refused = folders.iter().filter(|p| matches!(std::fs::read_dir(p), Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied)).count();
-    if refused == 0 { State::On } else { State::Off }
 }
 
 #[cfg(target_os = "macos")]
@@ -126,18 +107,6 @@ pub mod mac {
     };
     use std::ptr::NonNull;
     use std::sync::Mutex;
-
-    /// Only someone with full disk access can read this file. Trying also puts
-    /// the app on the list in System Settings, where it is switched on.
-    pub fn full_disk() -> bool {
-        dirs::home_dir().is_some_and(|h| std::fs::File::open(h.join("Library/Application Support/com.apple.TCC/TCC.db")).is_ok())
-    }
-
-    pub fn folders() -> State {
-        let Some(home) = dirs::home_dir() else { return State::Off };
-        let all = ["Desktop", "Documents", "Downloads"].map(|f| home.join(f));
-        super::readable(&[&all[0], &all[1], &all[2]])
-    }
 
     /// Asks the local network which services it has: the smallest thing macOS
     /// guards. It says "no route to host" when that is not allowed.
@@ -209,29 +178,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_folder_that_is_not_there_is_no_refusal() {
-        let dir = std::env::temp_dir().join(format!("strobes-setup-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(dir.join("open")).unwrap();
-        assert_eq!(readable(&[&dir.join("open"), &dir.join("gone")]), State::On);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let shut = dir.join("shut");
-            std::fs::create_dir(&shut).unwrap();
-            std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(0o000)).unwrap();
-            // Root reads everything.
-            if std::fs::read_dir(&shut).is_err() {
-                assert_eq!(readable(&[&dir.join("open"), &shut]), State::Off);
-            }
-            std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(0o700)).unwrap();
-        }
-        std::fs::remove_dir_all(&dir).unwrap();
-    }
-
-    #[test]
     fn only_known_pages_open() {
         assert!(page("chrome").unwrap().starts_with("https://"));
-        assert_eq!(page("disk").is_some(), cfg!(target_os = "macos"));
-        assert_eq!(page("https://evil.test"), None);
+        assert_eq!(page("network").is_some(), cfg!(target_os = "macos"));
+        for other in ["disk", "https://evil.test"] {
+            assert_eq!(page(other), None);
+        }
     }
 }

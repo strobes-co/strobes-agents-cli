@@ -1,6 +1,6 @@
 /** What the app needs from this computer: shown once on a Mac, and from Settings. */
 
-import { CheckmarkFilled, type CarbonIconType, FolderOpen, DataVolume, Network_3, Notification, Screen, Tools } from '@carbon/icons-react';
+import { CheckmarkFilled, type CarbonIconType, Network_3, Notification, Screen, Tools } from '@carbon/icons-react';
 import { motion } from 'motion/react';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { api, errorText, type Need } from '../api';
@@ -26,15 +26,9 @@ interface About {
     off?: string;
     /** Changed on a page of its own; there is nothing to ask. */
     opens?: boolean;
-    isOptional?: boolean;
 }
 
 const ABOUT: Record<Need['id'], About> = {
-    folders: {
-        icon: FolderOpen, title: 'Desktop, Documents and Downloads', action: 'Allow',
-        text: 'For agents to work on code or files you keep there. macOS asks about each folder.',
-        off: 'At least one folder is off. Turn on all three under Strobes in System Settings.',
-    },
     network: {
         icon: Network_3, title: 'Local network', action: 'Allow',
         text: 'For agents to test hosts on your own network. Without it, scans of local addresses find nothing.',
@@ -44,10 +38,6 @@ const ABOUT: Record<Need['id'], About> = {
         icon: Notification, title: 'Notifications', action: 'Allow',
         text: 'Tells you when a task finishes or needs you while you are in another app.',
         off: 'Off. You won’t hear when a task needs you. Turn it on in System Settings.',
-    },
-    disk: {
-        icon: DataVolume, title: 'Full disk access', action: 'Open System Settings', opens: true, isOptional: true,
-        text: 'Only if agents should reach files outside those folders, such as external drives. macOS reopens Strobes after you turn it on.',
     },
     chrome: {
         icon: Screen, title: 'Google Chrome', action: 'Get Chrome', opens: true,
@@ -62,7 +52,7 @@ const ABOUT: Record<Need['id'], About> = {
 const Row: React.FC<{ need: Need; onChange: () => Promise<void> }> = ({ need: { id, state }, onChange }) => {
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState('');
-    const { icon: Icon, title, text, action, off, opens, isOptional } = ABOUT[id];
+    const { icon: Icon, title, text, action, off, opens } = ABOUT[id];
     const settings = state === 'off' || opens;
     const act = async () => {
         setError('');
@@ -80,7 +70,7 @@ const Row: React.FC<{ need: Need; onChange: () => Promise<void> }> = ({ need: { 
         <li className="need">
             <Icon size={20} />
             <div>
-                <h3>{title}{isOptional && <small>Optional</small>}</h3>
+                <h3>{title}</h3>
                 <p>{state === 'off' && off ? off : text}</p>
                 {error && <p className="noted noted--error" role="alert">{error}</p>}
             </div>
@@ -119,7 +109,7 @@ const Setup: React.FC<{ onDone: () => void }> = ({ onDone }) => {
         const timer = window.setInterval(() => void look(), LOOK_MS);
         return () => window.clearInterval(timer);
     }, [look]);
-    const isReady = needs?.every((n) => n.state === 'on' || ABOUT[n.id].isOptional);
+    const isReady = needs?.every((n) => n.state === 'on');
     return (
         <main className="setup" data-tauri-drag-region>
             <motion.div variants={page} initial="hidden" animate="shown">

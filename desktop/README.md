@@ -57,9 +57,10 @@ secrets of the repository, for the workflow), and
   It has no window of its own unless Settings say so: the Browser panel shows it
   live and passes clicks and typing on. It is found by the debugging port Chrome
   writes into its profile (`homes/<workspace>/.strobes/browsers`).
-- **A Mac is set up once**: the first window asks for the folders, local network and
-  notifications macOS guards, and shows whether Chrome and the security tools are
-  there (`src-tauri/src/setup.rs`; again from Settings). macOS ties what is allowed
+- **A Mac is set up once**: the first window asks for the local network and
+  notifications, and shows whether Chrome and the security tools are there
+  (`src-tauri/src/setup.rs`; again from Settings). macOS asks about Desktop, Documents
+  and Downloads by itself, when a task names one. macOS ties what is allowed
   to the signature, so a build without a Developer ID asks again after each update.
 - **MCP servers** (Connections) are the CLI's own `mcp.json`, in Claude Code's
   format. The page sees the names of variables and headers, never their values.

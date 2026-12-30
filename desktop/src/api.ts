@@ -47,7 +47,7 @@ export interface Session {
 
 /** Something the app needs from this computer. `ask`: nobody was asked yet, or it isn't installed. */
 export interface Need {
-    id: 'folders' | 'network' | 'notifications' | 'disk' | 'chrome' | 'tools';
+    id: 'network' | 'notifications' | 'chrome' | 'tools';
     state: 'on' | 'off' | 'ask';
 }
 
