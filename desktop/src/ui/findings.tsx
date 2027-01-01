@@ -8,6 +8,7 @@ import { refsIn } from '../model/evidence';
 import { EvidenceList } from './evidence';
 import { FixFindingIn } from './handoff';
 import { Button, Severity, usePages } from './kit';
+import { Title } from './library/common';
 import Md from './markdown';
 import { move, page } from './motion';
 import { Loading } from './turns';
@@ -103,15 +104,13 @@ const Findings: React.FC<FindingsProps> = ({ workspaceId, findings, loaded, onRe
             <AnimatePresence mode="wait" initial={false}>
                 {open && (
                     <motion.article className="findings__one" key={open.id} variants={page} initial="hidden" animate="shown" exit="gone">
-                        <div className="tags">
-                            <span><Severity label={open.severity_label} />{open.severity_label}</span>
-                            <span>{open.state_label}</span>
-                            {open.cvss !== null && <span>CVSS {open.cvss}</span>}
-                            <b className="gap" />
+                        <Title
+                            name={open.title}
+                            about={open.asset && (toAsset ? <button type="button" className="link" onClick={toAsset}>{open.asset}</button> : open.asset)}
+                            facts={[<><Severity label={open.severity_label} />{open.severity_label}</>, open.state_label, open.cvss !== null && `CVSS ${open.cvss}`]}
+                        >
                             <FixFindingIn workspaceId={workspaceId} findingId={open.id} />
-                        </div>
-                        <h2>{open.title}</h2>
-                        {open.asset && <p className="findings__asset">{toAsset ? <button type="button" onClick={toAsset}>{open.asset}</button> : open.asset}</p>}
+                        </Title>
                         {open.description && <Md text={open.description} />}
                         <Proof finding={open} />
                         {open.mitigation && <><h3>How to fix it</h3><Md text={open.mitigation} /></>}

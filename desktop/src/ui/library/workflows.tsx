@@ -1,11 +1,12 @@
 /** Work in phases that agents go through by themselves: pick one and run it, or make your own. */
 
-import { Add, ArrowDown, ArrowUp, Copy, Flow, TrashCan } from '@carbon/icons-react';
+import { Add, ArrowDown, ArrowUp, Copy, TrashCan } from '@carbon/icons-react';
 import React, { useCallback, useEffect, useState } from 'react';
 import { api, errorText, type Template } from '../../api';
 import { finished, missingIn, move, newPhase, newTask, newWorkflow, spoken, variablesIn, type PhaseSpec, type TaskSpec, type WorkflowSpec } from '../../model/library';
 import { Button, Confirm, IconButton, Segments, Select, Spinner, type Ask } from '../kit';
 import { familiesOf, usual } from '../../model/launch';
+import { iconOf } from '../launcher';
 import { forgetTemplates } from '../launcher';
 import { useToasts } from '../toasts';
 import { Field, Item, Several, Split, Title, useLoad, Waiting } from './common';
@@ -134,7 +135,7 @@ const Workflows: React.FC<{ onStart: (template: Template) => void }> = ({ onStar
                 search="Search workflows" query={query} onQuery={setQuery} isEmpty={hits.length === 0 && !!needle} shownKey={editing ? `edit ${editing.overwrite}` : family?.id ?? ''}
                 add={{ label: 'New workflow', onClick: () => setEditing({ spec: newWorkflow(), overwrite: null }) }}
                 head={<Segments label="Whose" value={whose} options={[{ value: 'system', label: 'By Strobes' }, { value: 'org', label: 'Yours' }]} onChange={(w) => { setWhose(w); setEditing(null); }} />}
-                list={<>{families.map((f) => <Item key={f.id} group="workflow" isOpen={!editing && f === family} icon={<Flow size={16} />} title={f.name} meta={f.variants.length > 1 ? `${f.variants.length} ways` : undefined} onClick={() => { setPicked(f.variants[0].template.slug); setVariant(''); setEditing(null); }} />)}{whose === 'org' && hits.length === 0 && !needle && <p className="note">Yours show here. Copy one of Strobes’ and change it, or make a new one.</p>}</>}
+                list={<>{families.map((f) => <Item key={f.id} group="workflow" isOpen={!editing && f === family} icon={iconOf(f.id)} title={f.name} meta={f.variants.length > 1 ? `${f.variants.length} ways` : undefined} onClick={() => { setPicked(f.variants[0].template.slug); setVariant(''); setEditing(null); }} />)}{whose === 'org' && hits.length === 0 && !needle && <p className="note">Yours show here. Copy one of Strobes’ and change it, or make a new one.</p>}</>}
             >
                 {editing ? (
                     <>

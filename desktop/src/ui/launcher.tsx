@@ -1,6 +1,6 @@
 /** Starts a workflow in as few steps as there are: which, on what, where. */
 
-import { Add, ApplicationWeb, ApiKey, ArrowRight, Cloud, Code, DataVis_1, EarthFilled, Flow, Search, Tools, View, type CarbonIconType } from '@carbon/icons-react';
+import { Add, ApplicationWeb, ApiKey, ArrowRight, Binoculars, Box, ChatBot, Cloud, Code, DataVis_1, Earth, Fire, Flow, Mobile, Network_3, Search, Tools, UserMultiple, View, type CarbonIconType } from '@carbon/icons-react';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { api, errorText, type Template, type Workspace } from '../api';
 import { byPurpose, DEPTH_MEANS, familiesOf, firstOf, fits, hintOf, isTarget, usual, workspaceName, type Family } from '../model/launch';
@@ -9,7 +9,9 @@ import { Button, Dialog, Segments, Select } from './kit';
 import { Field, Item } from './library/common';
 import { Loading } from './turns';
 
-const ICON: Record<string, CarbonIconType> = { 'web-app-pentest': ApplicationWeb, 'api-security-testing': ApiKey, 'network-external-pentest': EarthFilled, 'code-review': Code, cloud: Cloud, 'threat-model': DataVis_1, 'attack-surface-monitoring': View, 'code-remediation': Tools };
+const ICON: Record<string, CarbonIconType> = { 'web-app-pentest': ApplicationWeb, 'api-security-testing': ApiKey, 'network-external-pentest': Earth, 'network-internal-pentest': Network_3, 'ad-pentest': UserMultiple, 'mobile-app-pentest': Mobile, 'llm-pentest': ChatBot, 'red-team': Fire, 'supply-chain-security': Box, 'threat-hunting': Binoculars, 'code-review': Code, cloud: Cloud, 'threat-model': DataVis_1, 'attack-surface-monitoring': View, 'code-remediation': Tools };
+/** A family of workflows has the same sign wherever it is listed. */
+export const iconOf = (id: string) => { const Icon = ICON[id] ?? Flow; return <Icon size={16} />; };
 /** Targets whose look leaves no doubt, and workflows that share theirs. */
 const SURE = ['code-review', 'network-internal-pentest', 'mobile-app-pentest'];
 const SAME = [['code-review', 'threat-model', 'supply-chain-security', 'code-remediation'], ['network-internal-pentest', 'ad-pentest', 'threat-hunting', 'threat-model']];
@@ -147,7 +149,7 @@ const LaunchForm: React.FC<LaunchProps> = ({ launch, workspaces, onStarted, onCl
                     {groups.map((g) => (
                         <section key={g.label} aria-label={g.label}>
                             <h3>{g.label}</h3>
-                            {g.families.map((f) => <Item key={f.id} group="launch" isOpen={f === family} icon={<Flow size={16} />} title={f.name} onClick={() => !busy && pick(f)} />)}
+                            {g.families.map((f) => <Item key={f.id} group="launch" isOpen={f === family} icon={iconOf(f.id)} title={f.name} onClick={() => !busy && pick(f)} />)}
                         </section>
                     ))}
                     {listed.length === 0 && <p className="note">No workflow matches.</p>}

@@ -384,7 +384,7 @@ const Main: React.FC<{ session: Session; onSession: (s: Session) => void; onAddP
         return () => void off.then((f) => f());
     }, []);
     return (
-        <div className="app">
+        <div className="app" data-tauri-drag-region>
             <Sidebar
                 session={session}
                 workspaces={workspaces}

@@ -6,6 +6,7 @@ import React, { useDeferredValue, useMemo, useState } from 'react';
 import { api, type Asset, type Finding } from '../api';
 import { assetName, assetType, sortAssets } from '../model/assets';
 import { Button, Severity, usePages } from './kit';
+import { Title } from './library/common';
 import { move, page } from './motion';
 import { useToasts } from './toasts';
 import { Loading } from './turns';
@@ -60,16 +61,18 @@ const Assets: React.FC<AssetsProps> = ({ assets, failed, findings, selected, onS
             <AnimatePresence mode="wait" initial={false}>
                 {open && (
                     <motion.article className="findings__one" key={open.asset.id} variants={page} initial="hidden" animate="shown" exit="gone">
-                        <div className="tags">
-                            <span>{assetType(open.asset)}</span>
-                            {open.asset.sensitivity > 0 && <span>{open.asset.sensitivityLabel} sensitivity</span>}
-                            {open.asset.created && <span>Added {new Date(open.asset.created).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' })}</span>}
-                            <b className="gap" />
+                        <Title
+                            name={assetName(open.asset)}
+                            about={target && target !== assetName(open.asset) && target}
+                            facts={[
+                                assetType(open.asset),
+                                open.asset.sensitivity > 0 && `${open.asset.sensitivityLabel} sensitivity`,
+                                open.asset.created && `Added ${new Date(open.asset.created).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' })}`,
+                            ]}
+                        >
                             {isWeb(target) && <Button look="line" onClick={() => void api.openLink(target).catch(fail)}>Open</Button>}
                             <Button look="solid" onClick={() => onTest(`Test ${target || assetName(open.asset)} for vulnerabilities. Record each verified issue as a finding with evidence.`)}>Test it</Button>
-                        </div>
-                        <h2>{assetName(open.asset)}</h2>
-                        {target && target !== assetName(open.asset) && <p className="findings__asset">{target}</p>}
+                        </Title>
                         <h3>{open.found.length === 0 ? 'Findings' : `Findings (${open.found.length})`}</h3>
                         {open.found.length === 0 && <p className="faint">Nothing was found on it in this workspace.</p>}
                         <ul className="evidence">
