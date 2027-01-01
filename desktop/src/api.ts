@@ -45,6 +45,8 @@ export interface Session {
     askApprovals: boolean;
     hasTools: boolean;
     hideBrowser: boolean;
+    /** New versions of the app come by themselves. */
+    updatesItself: boolean;
     version: string;
 }
 
@@ -425,6 +427,11 @@ export const api = {
     signOut: () => invoke<Session>('sign_out'),
     setAskApprovals: (ask: boolean) => invoke<Session>('set_ask_approvals', { ask }),
     setHideBrowser: (hide: boolean) => invoke<Session>('set_hide_browser', { hide }),
+    setUpdatesItself: (on: boolean) => invoke<Session>('set_updates_itself', { on }),
+    updateState: () => invoke<UpdateState>('update_state'),
+    lookForUpdate: () => invoke<UpdateState>('update_look'),
+    /** False when something runs here that this would end, unless `isSure`. */
+    restartToUpdate: (isSure: boolean) => invoke<boolean>('update_restart', { isSure }),
 
     workspaces: () => invoke<Workspace[]>('workspaces'),
     createWorkspace: (name: string) => invoke<string>('create_workspace', { name }),
@@ -596,5 +603,12 @@ export const onChat = (handler: (event: ChatEvent) => void) => listen<ChatEvent>
 /** What went wrong, for a person: commands reject with a plain string. */
 export const errorText = (e: unknown): string =>
     typeof e === 'string' ? e : e instanceof Error ? e.message : 'Something went wrong.';
+
+export type UpdateState =
+    | { state: 'idle' | 'checking' | 'latest' }
+    | { state: 'fetching'; version: string; percent: number | null }
+    | { state: 'ready'; version: string; byItself: boolean }
+    | { state: 'failed'; message: string };
+export const onUpdate = (handler: (update: UpdateState) => void) => listen<UpdateState>('update', (e) => handler(e.payload));
 
 export const onOpenTask = (handler: () => void) => listen('open-task', handler);

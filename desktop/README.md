@@ -38,6 +38,26 @@ notarized by Apple: set `APPLE_CERTIFICATE`, `APPLE_CERTIFICATE_PASSWORD`,
 secrets of the repository, for the workflow), and
 [Tauri does both](https://tauri.app/distribute/sign/macos/).
 
+### Updates
+
+Installed apps look for a new version themselves (`src-tauri/src/updates.rs`): they read
+`latest.json` of the latest release, fetch the installer in the background and install it
+when the person quits, or restarts for it. Settings turn that off. Where an administrator
+has to allow it (`.deb`, `.msi`, an Applications folder one may not write to) it waits for
+"Restart to update".
+
+An app takes only what was signed with the key whose public half is in `tauri.conf.json`.
+Releases are signed with two secrets of the repository: `TAURI_SIGNING_PRIVATE_KEY` and
+`TAURI_SIGNING_PRIVATE_KEY_PASSWORD`. Without them a release is built as ever, but
+installed apps don't find it. **Keep the key and its password safe: without them the apps
+that are out there can never be updated again.**
+
+To release, raise the version in `src-tauri/tauri.conf.json` and both `Cargo.toml`, and
+push the tag `v<version>`. A tag that says something else is refused.
+
+On a Mac an app without a Developer ID is a new one to the system with each version, so
+it asks for its permissions again.
+
 ## How it behaves
 
 - **Sign-in is shared with the terminal** (same `config.json`). Which

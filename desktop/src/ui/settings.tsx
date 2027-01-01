@@ -9,6 +9,7 @@ import { isMac } from './setup';
 import { chooseTheme, themeChoice, type ThemeChoice } from './theme';
 import { AddModelServer, ModelServers } from './model-server';
 import { useToasts } from './toasts';
+import { VersionSetting } from './update';
 
 const Setting: React.FC<{ title: string; text: string; children?: React.ReactNode }> = ({ title, text, children }) => (
     <div className="setting"><div><h3>{title}</h3><p>{text}</p></div>{children}</div>
@@ -51,7 +52,10 @@ const Settings: React.FC<{ open: boolean; session: Session; onSession: (s: Sessi
             <Setting title={profile?.email ?? 'Account'} text={`${profile?.host ?? ''}. Signing out also signs the terminal out of this organization.`}>
                 <Button look="line" onClick={() => void api.signOut().then((s) => { onClose(); onSession(s); }, fail)}>Sign out</Button>
             </Setting>
-            <p className="version">Version {session.version}</p>
+            <Setting title="Update automatically" text="New versions are downloaded in the background and installed when you quit. What is running is never interrupted.">
+                <Switch label="Update automatically" on={session.updatesItself} onChange={(on) => void api.setUpdatesItself(on).then(onSession, fail)} />
+            </Setting>
+            <VersionSetting version={session.version} />
             </>}
         </Dialog>
         </>

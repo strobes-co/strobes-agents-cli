@@ -20,6 +20,7 @@ pub mod proxy;
 pub mod recorder;
 pub mod session;
 pub mod setup;
+pub mod updates;
 pub mod watcher;
 
 use backend::{Backend, Job, Login, Res, SessionInfo};
@@ -304,6 +305,31 @@ fn open_folder(handle: AppHandle, workspace_id: String) -> Res<()> {
     use tauri_plugin_opener::OpenerExt;
     let dir = backend::workspace_folder(&workspace_id)?;
     handle.opener().open_path(dir.display().to_string(), None::<&str>).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn set_updates_itself(app: App<'_>, on: bool) -> SessionInfo {
+    session::set_updates_itself(on);
+    app.session()
+}
+
+#[tauri::command]
+fn update_state(handle: AppHandle) -> updates::State {
+    updates::state(&handle)
+}
+
+#[tauri::command]
+async fn update_look(handle: AppHandle) -> updates::State {
+    updates::look(&handle, true).await
+}
+
+/// False when something runs here that this would end, unless that is meant.
+#[tauri::command]
+async fn update_restart(app: App<'_>, handle: AppHandle, is_sure: bool) -> Res<bool> {
+    if app.is_busy() && !is_sure {
+        return Ok(false);
+    }
+    updates::restart(handle).await.map(|()| true)
 }
 
 #[tauri::command]
@@ -800,9 +826,12 @@ pub fn run() {
         .plugin(tauri_plugin_single_instance::init(|app, _, _| show(app)))
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
             app.manage(Watching::default());
             app.manage(Phone::default());
+            app.manage(updates::Updates::default());
+            tauri::async_runtime::spawn(updates::watch(app.handle().clone()));
             let sink = Arc::new(Window(app.handle().clone()));
             let backend = Arc::new(Backend::new(sink.clone()));
             app.manage(backend.clone());
@@ -872,6 +901,10 @@ pub fn run() {
             evidence,
             resume_run,
             set_hide_browser,
+            set_updates_itself,
+            update_state,
+            update_look,
+            update_restart,
             stop_all,
             files,
             read_file,
@@ -958,6 +991,7 @@ pub fn run() {
                 app.state::<Arc<Backend>>().chats.detach_all();
                 tauri::async_runtime::block_on(async { tokio::join!(browsers::close_started(), android::stop()) });
                 std::thread::sleep(std::time::Duration::from_millis(200));
+                updates::finish(app);
             }
             _ => {}
         });

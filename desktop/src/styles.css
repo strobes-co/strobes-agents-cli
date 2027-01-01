@@ -276,6 +276,8 @@ kbd { margin-inline-start: 8px; color: var(--text-3); font: inherit; }
 .nav > em { color: var(--text-3); font-size: 12px; font-weight: 400; }
 .nav > .needs { padding: 0 8px; color: var(--warn-text); background: var(--warn-bg); line-height: 18px; font-size: 12px; border-radius: 16px; }
 .nav--text { gap: 8px; }
+/* Apart from the library above it, as it is there only now and then. */
+.nav--update { flex: none; height: 40px; color: var(--cds-link-primary); border-top: 1px solid var(--line); }
 .nav--more { color: var(--cds-link-primary); }
 
 .org { width: 100%; height: 48px; gap: 12px; padding: 0 16px; border: 0; border-top: 1px solid var(--line); }
@@ -794,7 +796,6 @@ body:has(.palette) #root { filter: blur(12px); }
 .setting { display: flex; align-items: center; gap: 32px; padding: 16px 0; border-bottom: 1px solid var(--line-2); }
 .setting > div:first-child { flex: 1; min-width: 0; }
 .setting p { margin-top: 4px; color: var(--text-2); line-height: 1.42857; }
-.dialog .version { padding-top: 16px; color: var(--text-3); font-size: 12px; }
 
 .sign-in { display: flex; flex-direction: column; justify-content: center; gap: 32px; width: 384px; height: 100%; margin: 0 auto; color: var(--text); }
 .sign-in > :last-child { display: flex; flex-direction: column; gap: 24px; }

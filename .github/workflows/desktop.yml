@@ -90,20 +90,41 @@ jobs:
             echo "APPLE_TEAM_ID=$TEAM_ID"
           } >> "$GITHUB_ENV"
 
+      # Installed apps take an update only when it is signed with the key whose public
+      # half is in tauri.conf.json. Only releases are: what a pull request builds must
+      # not pass for one.
+      - name: Update signing
+        if: github.ref_type == 'tag'
+        env:
+          KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          if [ -z "$KEY" ]; then
+            echo "::warning::No TAURI_SIGNING_PRIVATE_KEY in the secrets: installed apps won't find this release."
+            exit 0
+          fi
+          {
+            echo "TAURI_SIGNING_PRIVATE_KEY=$(printf %s "$KEY" | tr -d '\r\n')"
+            echo "TAURI_SIGNING_PRIVATE_KEY_PASSWORD=$KEY_PASSWORD"
+            echo "RELEASE_CONFIG=--config src-tauri/release.conf.json"
+          } >> "$GITHUB_ENV"
+
       - name: Build
         env:
           # AppImage tools are AppImages themselves, and runners have no FUSE.
           APPIMAGE_EXTRACT_AND_RUN: 1
-        run: npm run tauri build -- --target ${{ matrix.target }} --bundles ${{ matrix.bundles }}
+        run: npm run tauri build -- --target ${{ matrix.target }} --bundles ${{ matrix.bundles }} $RELEASE_CONFIG
 
       # Names without the version, so a link to the latest release keeps working.
       - name: Collect
         run: |
           mkdir -p ../out
           bundle=src-tauri/target/${{ matrix.target }}/release/bundle
-          take() { local found=("$bundle"/$1); [ -f "${found[0]}" ] || { echo "::error::no $1"; exit 1; }; cp "${found[0]}" "../out/$2"; }
+          take() { local found=("$bundle"/$1); [ -f "${found[0]}" ] || { echo "::error::no $1"; exit 1; }; cp "${found[0]}" "../out/$2"; [ ! -f "${found[0]}.sig" ] || cp "${found[0]}.sig" "../out/$2.sig"; }
           case "${{ matrix.name }}" in
-            macos-*) take 'dmg/*.dmg' strobes-desktop-macos-universal.dmg ;;
+            macos-*)
+              take 'dmg/*.dmg' strobes-desktop-macos-universal.dmg
+              [ -z "$RELEASE_CONFIG" ] || take 'macos/*.app.tar.gz' strobes-desktop-macos-universal.app.tar.gz ;;
             windows-*)
               take 'nsis/*-setup.exe' strobes-desktop-windows-x86_64-setup.exe
               take 'msi/*.msi' strobes-desktop-windows-x86_64.msi ;;
@@ -113,6 +134,7 @@ jobs:
           esac
           cd ../out
           for f in *; do
+            case "$f" in *.sig) continue ;; esac
             if command -v sha256sum >/dev/null; then sha256sum "$f" > "$f.sha256"; else shasum -a 256 "$f" > "$f.sha256"; fi
           done
           ls -l

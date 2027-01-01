@@ -16,6 +16,9 @@ struct Prefs {
     /// Agents' Chrome gets a window of its own. Off, it is only in the app.
     #[serde(default)]
     browser_window: bool,
+    /// New versions of the app are only looked for when asked.
+    #[serde(default)]
+    updates_by_hand: bool,
     /// Where each workspace's code is, to fix findings in.
     #[serde(default)]
     repos: std::collections::BTreeMap<String, std::path::PathBuf>,
@@ -65,6 +68,14 @@ pub fn remember(name: &str) {
 
 pub fn hides_browser() -> bool {
     !prefs().browser_window
+}
+
+pub fn updates_itself() -> bool {
+    !prefs().updates_by_hand
+}
+
+pub fn set_updates_itself(on: bool) {
+    save_prefs(|p| p.updates_by_hand = !on);
 }
 
 pub fn was_asked(id: &str, build: &str) -> bool {

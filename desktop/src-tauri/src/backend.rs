@@ -104,6 +104,8 @@ pub struct SessionInfo {
     has_tools: bool,
     /// Agents' Chrome runs without a window.
     hide_browser: bool,
+    /// New versions of the app come by themselves.
+    updates_itself: bool,
     version: &'static str,
 }
 
@@ -373,6 +375,7 @@ impl Backend {
             ask_approvals: Config::asks_approvals(),
             has_tools: pack::find_pack().is_some(),
             hide_browser: session::hides_browser(),
+            updates_itself: session::updates_itself(),
             version: env!("CARGO_PKG_VERSION"),
         }
     }

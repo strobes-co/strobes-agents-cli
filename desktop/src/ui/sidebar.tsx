@@ -11,6 +11,7 @@ import { Wordmark } from './logo';
 import { move } from './motion';
 import { useToasts } from './toasts';
 import { Loading } from './turns';
+import { UpdateButton } from './update';
 
 const ADD = '\u0000add';
 const SETTINGS = '\u0000settings';
@@ -136,6 +137,7 @@ const Sidebar: React.FC<SidebarProps> = (props) => {
                     );
                 })}
             </nav>
+            <UpdateButton />
             <Menu
                 label="Organization"
                 className="org"

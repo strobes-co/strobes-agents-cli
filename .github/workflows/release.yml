@@ -74,10 +74,24 @@ jobs:
     needs: [build, desktop]
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           path: dist
           merge-multiple: true
+      # What installed apps read to find the new version. Without signatures they
+      # couldn't take it, so then there is none.
+      - name: Tell installed apps
+        id: tell
+        if: github.ref_type == 'tag'
+        run: |
+          if ls dist/*.sig >/dev/null 2>&1; then
+            node desktop/scripts/manifest.mjs dist "$GITHUB_REPOSITORY" "$GITHUB_REF_NAME"
+            cat dist/latest.json
+            echo "is_signed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::The installers aren't signed: installed apps won't find this release."
+          fi
       - uses: softprops/action-gh-release@v2
         with:
           files: |
@@ -90,3 +104,9 @@ jobs:
             dist/*.sha256
           fail_on_unmatched_files: true
           generate_release_notes: true
+      # Last, when all it names is there.
+      - name: Publish latest.json
+        if: steps.tell.outputs.is_signed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "$GITHUB_REF_NAME" dist/latest.json --clobber

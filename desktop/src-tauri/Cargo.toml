@@ -52,6 +52,8 @@ hudsucker = { version = "0.25", default-features = false, features = ["rcgen-ca"
 hyper-rustls = { version = "0.27", default-features = false, features = ["http1", "ring", "tls12"] }
 http-body-util = "0.1"
 time = { version = "0.3", features = ["formatting", "macros"] }
+# The system's own certificates, as some companies look into what goes out.
+tauri-plugin-updater = { version = "2.14", default-features = false, features = ["native-tls", "system-proxy", "zip"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

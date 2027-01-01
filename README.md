@@ -121,6 +121,8 @@ info → Run anyway**.
   OpenCode or this terminal client, whichever you have.
 - **Fix with…** — hand a finding to one of them, in the folder with your code.
 - **MCP servers** — add and remove those the agent may use.
+- **Updates** — new versions are downloaded in the background and installed when
+  you quit. Settings turn that off.
 
 Opening a task only watches it. This computer runs a task's commands once you start
 it, send it a message, or choose "Run here".
