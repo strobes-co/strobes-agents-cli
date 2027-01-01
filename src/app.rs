@@ -1030,6 +1030,8 @@ impl App {
                         format!("  ⎿ {name} exit {}", exit.unwrap()), Style::default().fg(Color::Red))));
                 }
             }
+            // Told again on connecting: the answer begun stays.
+            AppEvent::Interrupt { id, .. } if self.pending.as_ref().is_some_and(|p| p.id == id) => {}
             AppEvent::Interrupt { id, title, message, fields } => {
                 self.running = false;
                 self.status = "input needed ⏸".into();
@@ -3038,7 +3040,7 @@ impl App {
 
     /// /jobs: local commands (newest first) with status and log tail.
     pub fn open_jobs(&mut self) {
-        let jobs = crate::jobs::list();
+        let jobs = crate::jobs::list().into_iter().filter(|j| !j.call_id.is_empty()).collect::<Vec<_>>();
         if jobs.is_empty() {
             self.notice("no local commands yet — press ctrl+b while one runs to move it to the background");
             return;
@@ -3325,7 +3327,7 @@ impl App {
     pub fn set_slash_commands(&mut self, cmds: Vec<crate::api::SlashCmd>) {
         // Built-ins first; a server command can't shadow one.
         let mut all: Vec<crate::api::SlashCmd> = all_builtin_commands()
-            .map(|(n, d)| crate::api::SlashCmd { name: n.to_string(), description: d.to_string(), argument_hint: String::new() })
+            .map(|(n, d)| crate::api::SlashCmd { name: n.to_string(), description: d.to_string(), argument_hint: String::new(), source: "cli".into() })
             .collect();
         all.extend(cmds.into_iter().filter(|c| builtin_command(&c.name).is_none()));
         self.slash_commands = all;

@@ -2,10 +2,10 @@
   <img src="assets/banner.png" alt="Strobes Agents AI" width="800"/>
 </p>
 
-A local, terminal-native client for **Strobes Agents AI**. It connects to a
-remote Strobes organization over MasterKey auth, streams agent runs live in a
-clean terminal UI, runs the sandbox (shell) and browser on your local machine —
-and ships a self-contained **CI scanning suite** (SAST · SCA · Container · IaC ·
+A local client for **Strobes Agents AI**, in your terminal or as a
+[**desktop app**](#desktop-app). It connects to a remote Strobes organization,
+streams agent runs live, runs the sandbox (shell) and browser on your local
+machine — and ships a self-contained **CI scanning suite** (SAST · SCA · Container · IaC ·
 DAST) that works without any extra services.
 
 <p align="center">
@@ -42,11 +42,6 @@ The pack is shared with the Strobes bridge — if you already run
 `strobes-shell-agent` on this machine, the CLI uses the pack that is already
 there rather than downloading a second copy. Without a pack everything still
 works; the agent just falls back to whatever tools the host has.
-
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/strobes-co/strobes-agents-cli/main/install.sh | bash
-```
 
 <details>
 <summary>or, without the install script (pure curl):</summary>
@@ -85,6 +80,8 @@ Write-Host "installed to $dst\strobes.exe — open a new terminal, then run: str
 | Linux (x86-64) | `strobes-x86_64-unknown-linux-gnu.tar.gz` |
 | Windows (x86-64) | `strobes-x86_64-pc-windows-msvc.tar.gz` |
 
+The desktop app's installers are [listed below](#desktop-app).
+
 Each ships with a `.sha256` checksum. Verify with
 `shasum -a 256 -c <file>.sha256` (macOS) or `sha256sum -c <file>.sha256` (Linux).
 
@@ -97,6 +94,47 @@ cp target/release/strobes /usr/local/bin/
 
 Requirements: **Rust** (`rustup`). Chrome/Chromium is optional — only needed
 for the `browser_*` tools in chat and DAST scanning.
+
+## Desktop app
+
+The same agents in a window: workspaces, live tasks, approvals and findings, with
+the commands and the browser running on your machine. It shares the terminal's
+sign-in, and either can go on with what the other started.
+
+| Platform | Download |
+|----------|----------|
+| macOS 13 or later (Apple Silicon and Intel) | [`strobes-desktop-macos-universal.dmg`](../../releases/latest/download/strobes-desktop-macos-universal.dmg) |
+| Windows (x86-64) | [`strobes-desktop-windows-x86_64-setup.exe`](../../releases/latest/download/strobes-desktop-windows-x86_64-setup.exe) · [`.msi`](../../releases/latest/download/strobes-desktop-windows-x86_64.msi) |
+| Linux (x86-64) | [`strobes-desktop-linux-x86_64.AppImage`](../../releases/latest/download/strobes-desktop-linux-x86_64.AppImage) · [`.deb`](../../releases/latest/download/strobes-desktop-linux-x86_64.deb) |
+
+Releases have these from the first one after 0.16.0. They aren't signed with an
+Apple or Microsoft certificate yet, so the first start has to be allowed: on a Mac
+in **System Settings → Privacy & Security → Open Anyway**, on Windows with **More
+info → Run anyway**.
+
+- **Watch it work** — thinking, answers, tool calls and command output as they come.
+- **The agents' browser, in the app** — their local Chrome shows in a side panel.
+  Click and type in it, or open one yourself to sign in somewhere first.
+- **Approve, reject or put aside** what agents ask for. "Ask before actions" is the
+  same setting as `/permissions` in the terminal.
+- **Open in…** — go on with a task in Claude Code, Codex, Gemini CLI, Cursor CLI,
+  OpenCode or this terminal client, whichever you have.
+- **Fix with…** — hand a finding to one of them, in the folder with your code.
+- **MCP servers** — connect a tool from the list, or add any server of your own by its
+  command, address or JSON. It is tried as you add it, and can be changed later.
+- **Updates** — new versions are downloaded in the background and installed when
+  you quit. Settings turn that off.
+
+Opening a task only watches it. This computer runs a task's commands once you start
+it, send it a message, or choose "Run here".
+
+Build it yourself with Rust and Node 22 or later:
+
+```bash
+cd desktop && npm install && npm run tauri build
+```
+
+More on how it works is in [`desktop/README.md`](desktop/README.md).
 
 ## Sign in
 
@@ -392,7 +430,7 @@ on your machine. Type `/` for commands and `?` for shortcuts.
 | `/login` · `/logout` | Sign in through the browser (switch org/workspace) · sign out |
 | `/jobs` | Local commands: running/background status, log tail, `x` to stop |
 | `/browser` | The agent's local browser — `open <url>` to sign in, `show`/`hide`, `attach 9222`, `close` |
-| `/permissions` | Toggle: confirm approval-gated actions yourself, or approve automatically |
+| `/permissions` | Toggle: confirm approval-gated actions yourself, or approve automatically. Saved, and followed by open chats and the desktop app |
 | `/api [METHOD] <path> [json]` | Call the Strobes API from the chat |
 | `/agent [id]` | Start a chat with a specialist (vuln triage, threat intel, AWS pentest, …) |
 | `/attach <file>…` | Attach images, HAR files, Burp exports or logs to your next message |
@@ -400,7 +438,7 @@ on your machine. Type `/` for commands and `?` for shortcuts.
 | `/evidence <ev-id>…` | The request and response behind an `ev-…` id the agent cites |
 | `/memory` · `search` · `add` · `rm` | Workspace memory (start a message with `#` to save a note) |
 | `/creds <NAME> KEY=VALUE…` | Hand the agent a credential as `NAME_KEY` env vars, kept out of history (`/creds aws <id>` for stored ones) |
-| `/background <prompt>` · `/runs` | Run a prompt in the cloud on this chat and keep going · list or cancel runs |
+| `/runs` | List or cancel runs |
 | `/schedule` · `add daily 09:00 <prompt>` | Recurring runs: list, add, `pause`/`resume`/`run`/`rm` |
 | `/report` · `new [csv\|threat\|cve]` · `get <name>` | Workspace reports |
 | `/fork [title]` · `/share` | Branch this chat · copy a link for a teammate |
@@ -447,7 +485,8 @@ Like Claude Code's `CLAUDE.md`, skills, `.mcp.json` and hooks:
   the repo); your own `mcp.json` is trusted.
 - **Hooks** — `hooks.json` in the config dir or `.strobes/hooks.json`
   (trusted projects), in Claude Code's format. A `PreToolUse` hook that exits 2
-  blocks the call and its stderr tells the agent why — e.g. a scope guard:
+  blocks the call and its stderr tells the agent why. So does one that can't be
+  run or takes too long: a guard that isn't there lets nothing through. E.g.:
 
   ```json
   {"hooks": {"PreToolUse": [{"matcher": "Shell|Run code",
@@ -471,6 +510,18 @@ claude mcp add strobes -- strobes mcp serve
   `/browser open https://target.example` opens it (visible) so you can sign in —
   the agent continues in that session. `show`/`hide` switch visible/headless,
   `attach 9222` drives your own Chrome, `close` stops it.
+
+### Workspace files
+
+Agents find the workspace at `~/.strobes/workspace` on your machine too. It is kept
+in `workspaces/<id>` in the config dir:
+
+- A workspace of up to 1,500 files and 200 MB is copied whole. Of a larger one, the
+  files and folders a command names are fetched before it runs, and the agent is told
+  that the rest isn't there. `~/.strobes/workspace-files.txt` lists every path.
+- What a command changes is sent back when it ends. If the workspace got another
+  version meanwhile, nothing is overwritten: yours stays here and the agent is told.
+- Dotfiles and links are never sent, and deleting a file here doesn't delete it there.
 
 ### Many targets at once
 
@@ -507,7 +558,15 @@ or set `STROBES_AI_BROWSER_AUTOINSTALL=1` to download Chrome for Testing on firs
 shared Chrome process per workspace.
 
 **Models:** `/model` lists your org's models (custom ones included);
-`/model sonnet` or `-m 46` picks one by name or id.
+`/model sonnet`, `-m sonnet` or `-m 46` picks one by name or id. Models of Ollama and
+LM Studio on this computer are in the list too (`-m gemma4`): agents then run on them,
+for no credits, while the client or the desktop app is open here. They can only be
+added from those two, and only you can use yours.
+
+Another server with OpenAI's API, such as vLLM or llama.cpp, is added by address:
+`strobes models add http://localhost:8000/v1`, or "Add a model server" in the app's
+model menu. It asks for an API key, which stays in a private file on this computer.
+`strobes models` lists what there is, and `strobes models remove <name>` takes one out.
 
 ### Credits & tokens
 
@@ -518,21 +577,22 @@ the footer shows this chat's total credits. `/status` has the full breakdown.
 
 ## Workflows (`strobes workflow`)
 
-Workflows are multi-phase, multi-agent security playbooks that run **entirely on
-the Strobes cloud**. The CLI does not orchestrate anything locally — it attaches
-a workflow *template* to a workspace, tells the cloud to run it, then acts as a
-live client: a TUI that streams every running task's output in real time and
-lets you pause / resume / restart / cancel the run.
+Workflows take agents through a whole job, phase by phase. The server starts one
+task after another; **their commands, browsers and files are on this computer**,
+as with a chat. In a new workspace, the task that sets it up is finished first.
+
+Something here has to stay open: this view or the desktop app, whichever you like.
+Without either, the server pauses the workflow, and goes on with it when one is back.
 
 ```bash
 # See the templates your org has (built-in + custom:)
 strobes workflow templates
 
-# Attach a template to a workspace, start it in the cloud, and open the
+# Attach a template to a workspace, start it here, and open the
 # live streaming TUI. Prompts for the workspace and any required variables.
 strobes workflow attach --template web-pentest -v TARGET=https://example.com
 
-# Start it in CI without a TUI (fire-and-forget; poll status separately)
+# Start it without the view; it goes on while the desktop app is open
 strobes workflow attach --template web-pentest -v TARGET=https://example.com --no-watch
 
 # Re-open the live TUI for a workspace whose workflow is already running
@@ -558,7 +618,7 @@ strobes workflow status --workspace <workspace-id>
 | Command | What it does |
 |---------|--------------|
 | `strobes workflow templates` | List available templates (built-in and `custom:`) |
-| `strobes workflow attach [--workspace W] [--template SLUG] [-v K=V…] [--no-watch]` | Attach a template, start it in the cloud, open the live TUI |
+| `strobes workflow attach [--workspace W] [--template SLUG] [-v K=V…] [--no-watch]` | Attach a template, start it on this computer, open the live TUI |
 | `strobes workflow watch [--workspace W]` | Open the live streaming TUI for a running workflow |
 | `strobes workflow status [--workspace W]` | Print the current workflow status |
 | `strobes workflow pause \| resume \| cancel [--workspace W]` | Control a running workflow |
@@ -588,8 +648,11 @@ it — there are no local YAML files to keep in sync.
 
 ```
 src/
+  lib.rs            the parts the desktop app shares (crate `strobes_core`)
   main.rs           clap commands + async entry point (ci scanning suite lives here)
   config.rs         profiles, secret storage, URL/path helpers
+  auth.rs           browser sign-in
+  wsync.rs          keeps the workspace's files in step with this machine
   api.rs            reqwest MasterKey REST client
   pulse.rs          pulse WebSocket client (flat StreamEvents, CLI_LOCAL tool dispatch)
   local.rs          local shell/code execution sandbox
@@ -597,8 +660,11 @@ src/
   markdown.rs       Markdown → ratatui Line renderer (headings, tables, code blocks)
   picker.rs         full-screen list selector widget
   app.rs            Ratatui chat app: transcript, overlays, slash popup, input, status
-  remote_wf_tui.rs  Live cloud-workflow TUI: phase/task tree + per-task pulse
+  remote_wf_tui.rs  Live workflow TUI: phase/task tree + per-task pulse
                     streaming (● live) + pause/resume/restart/detach controls
+
+desktop/            the desktop app: Tauri (src-tauri/) and React (src/)
+tests/              the file sync, against a stand-in server
 
 assets/
   banner.png        README header banner (hex logo + feature badges)
@@ -609,11 +675,16 @@ assets/
 ## Development
 
 ```bash
-cargo test                      # unit tests
+cargo test                      # unit tests, and the file sync
+(cd desktop && npm test && cd src-tauri && cargo test)   # the desktop app
 cargo run -- chat
 cargo run -- ci sca .           # SCA scan of this repo
-cargo run -- workflow templates       # list cloud workflow templates
+cargo run -- workflow templates       # list workflow templates
 ```
+
+Pushing a `v*` tag releases the terminal client and the desktop app for every
+platform. A pull request that touches the app builds its installers too: they are
+under **Artifacts** of its "Desktop app" run.
 
 ## License
 

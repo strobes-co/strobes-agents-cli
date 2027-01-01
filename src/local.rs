@@ -27,7 +27,21 @@ fn with_workspace_home(cmd: &mut Command, home: Option<&std::path::Path>) {
 }
 
 
+/// Directories bound to one chat. The terminal client runs one chat per process
+/// and uses `STROBES_AI_SANDBOX`; the desktop app runs many at once.
+static BOUND: std::sync::RwLock<std::collections::BTreeMap<String, PathBuf>> =
+    std::sync::RwLock::new(std::collections::BTreeMap::new());
+
+/// Run `thread_id`'s commands in `dir`, whatever the environment says.
+pub fn bind_sandbox(thread_id: &str, dir: PathBuf) {
+    if let Ok(mut b) = BOUND.write() {
+        b.insert(thread_id.to_string(), dir);
+    }
+}
+
 /// Return the sandbox directory for a given thread.
+///
+/// A directory bound with [`bind_sandbox`] comes first.
 ///
 /// When a `thread_id` is present (injected by pulse.rs) each thread gets its
 /// own isolated working directory under `~/.strobes-ai/sandboxes/<thread_id>/`.
@@ -35,6 +49,9 @@ fn with_workspace_home(cmd: &mut Command, home: Option<&std::path::Path>) {
 /// Falls back to the global `STROBES_AI_SANDBOX` env override or the legacy
 /// single `~/.strobes-ai/sandbox/` path when no thread_id is available.
 pub fn sandbox_dir_for(thread_id: Option<&str>) -> PathBuf {
+    if let Some(dir) = thread_id.and_then(|t| BOUND.read().ok()?.get(t).cloned()) {
+        return dir;
+    }
     if let Ok(d) = std::env::var("STROBES_AI_SANDBOX") {
         return PathBuf::from(d);
     }
@@ -124,11 +141,15 @@ pub async fn run_tool_ctx(tool_name: &str, input: &serde_json::Value, ctx: Optio
                 captured_network: vec![],
             },
         },
-        other => LocalResult {
-            output: String::new(),
-            exit_code: None,
-            error: Some(format!("unsupported local tool in TUI build: {other}")),
-            captured_network: vec![],
+        other => match crate::own_tools::call(other, input).await {
+            Some(Ok(output)) => LocalResult { output, exit_code: Some(0), error: None, captured_network: vec![] },
+            Some(Err(e)) => LocalResult { output: String::new(), exit_code: None, error: Some(e), captured_network: vec![] },
+            None => LocalResult {
+                output: String::new(),
+                exit_code: None,
+                error: Some(format!("unsupported local tool in TUI build: {other}")),
+                captured_network: vec![],
+            },
         },
     }
 }
@@ -140,9 +161,69 @@ fn shell_quote(v: &str) -> String {
     format!("'{}'", v.replace('\'', "'\\''"))
 }
 
+/// No console window of its own on Windows: the desktop app has none to share, and
+/// each command would flash one.
+pub(crate) fn unseen(cmd: &mut Command) -> &mut Command {
+    #[cfg(windows)]
+    cmd.creation_flags(0x0800_0000);
+    cmd
+}
+
+/// Git's Bash on Windows. Agents write for a Unix shell and aren't told which
+/// computer it is; `cmd` knows neither `;` nor `ls`. Not the `bash` on PATH: that
+/// can be WSL's, which has other files and programs.
+#[cfg(windows)]
+fn git_bash() -> Option<std::path::PathBuf> {
+    static BASH: std::sync::OnceLock<Option<std::path::PathBuf>> = std::sync::OnceLock::new();
+    BASH.get_or_init(|| {
+        let folder = |v: &str| std::env::var_os(v).map(std::path::PathBuf::from);
+        let mut roots: Vec<_> = [folder("ProgramFiles"), folder("ProgramW6432"), folder("ProgramFiles(x86)"), folder("LOCALAPPDATA").map(|p| p.join("Programs"))].into_iter().flatten().map(|p| p.join("Git")).collect();
+        // Installed elsewhere: git.exe is in its cmd or bin folder.
+        roots.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).filter(|d| d.join("git.exe").is_file()).filter_map(|d| d.parent().map(|p| p.to_path_buf())));
+        roots.into_iter().map(|r| r.join("bin").join("bash.exe")).find(|b| b.is_file())
+    })
+    .clone()
+}
+
+#[cfg(windows)]
+pub(crate) fn shell(command: &str) -> Command {
+    match git_bash() {
+        Some(bash) => {
+            let mut c = Command::new(bash);
+            // Not a login shell: that one would set PATH anew.
+            c.arg("-c").arg(command);
+            c
+        }
+        None => {
+            let mut c = Command::new("cmd");
+            // Else a program in the folder comes before the one of that name on PATH.
+            c.env("NoDefaultCurrentDirectoryInExePath", "1");
+            // As it is: quoted for other programs, its quotes would not be cmd's.
+            c.raw_arg(format!("/S /C \"{command}\""));
+            c
+        }
+    }
+}
+
+#[cfg(not(windows))]
+pub(crate) fn shell(command: &str) -> Command {
+    let mut c = Command::new("/bin/bash");
+    c.arg("-lc").arg(command);
+    c
+}
+
+/// What scripts in Bash are run with.
+fn bash_program() -> String {
+    #[cfg(windows)]
+    if let Some(bash) = git_bash() {
+        return bash.display().to_string();
+    }
+    "bash".into()
+}
+
 async fn run_shell(command: &str, sandbox: &std::path::Path, home: Option<&std::path::Path>, ctx: Option<crate::jobs::RunCtx>) -> LocalResult {
     let _ = std::fs::create_dir_all(sandbox);
-    // Use the native shell: cmd.exe on Windows, login bash elsewhere.
+    // A login bash; on Windows Git's Bash, or cmd.exe without it.
     // Prepend the pack INSIDE the shell, not via `Command::env`.
     //
     // `bash -lc` is a LOGIN shell: it sources the user's profile, which re-sets
@@ -156,15 +237,7 @@ async fn run_shell(command: &str, sandbox: &std::path::Path, home: Option<&std::
         }
         _ => command.to_string(),
     };
-    let mut cmd = if cfg!(windows) {
-        let mut c = Command::new("cmd");
-        c.arg("/C").arg(&effective);
-        c
-    } else {
-        let mut c = Command::new("/bin/bash");
-        c.arg("-lc").arg(&effective);
-        c
-    };
+    let mut cmd = shell(&effective);
     // Put the sandbox pack's tools in front on PATH so nmap/nuclei/httpx/… resolve
     // to the bundled copies, exactly as the bridge daemon does. No-op without a pack.
     if let Some(path) = crate::pack::path_with_pack() {
@@ -189,9 +262,10 @@ async fn run_code(code: &str, lang: &str, sandbox: &std::path::Path, home: Optio
     // curl_cffi, reportlab, strobes_pt … baked in); otherwise the host launcher,
     // `python` on Windows and `python3` elsewhere.
     let python = crate::pack::python_interpreter();
+    let bash = bash_program();
     let (program, args, suffix): (&str, Vec<&str>, &str) = match lang.to_lowercase().as_str() {
         "python" | "python3" | "py" => (python.as_str(), vec![], ".py"),
-        "bash" | "sh" | "shell" => ("bash", vec![], ".sh"),
+        "bash" | "sh" | "shell" => (bash.as_str(), vec![], ".sh"),
         "javascript" | "js" | "node" => ("node", vec![], ".js"),
         "ruby" => ("ruby", vec![], ".rb"),
         _ => {
@@ -310,7 +384,7 @@ fn meta_json(sandbox: &std::path::Path) -> String {
     // Shell + user vary by platform (Windows has no SHELL/USER).
     let (shell, user) = if cfg!(windows) {
         (
-            std::env::var("COMSPEC").unwrap_or_else(|_| "cmd.exe".into()),
+            Some(bash_program()).filter(|b| b != "bash").or_else(|| std::env::var("COMSPEC").ok()).unwrap_or_else(|| "cmd.exe".into()),
             std::env::var("USERNAME").unwrap_or_default(),
         )
     } else {
@@ -336,6 +410,15 @@ fn meta_json(sandbox: &std::path::Path) -> String {
 #[cfg(test)]
 mod surface_marker_tests {
     use super::*;
+
+    #[tokio::test]
+    async fn quotes_pipes_and_several_commands() {
+        let dir = std::env::temp_dir().join(format!("shell-{}", uuid::Uuid::new_v4()));
+        let r = run_shell(r#"echo "one  two" > "a b.txt"; cat "a b.txt" | tr a-z A-Z; exit 3"#, &dir, None, None).await;
+        assert!(r.output.contains("ONE  TWO"), "{:?} {:?}", r.output, r.error);
+        assert_eq!(r.exit_code, Some(3));
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     fn sandbox() -> std::path::PathBuf {
         let dir = std::env::temp_dir().join(format!("strobes-cli-surface-test-{}", uuid::Uuid::new_v4()));
@@ -368,5 +451,19 @@ mod surface_marker_tests {
             "expected STROBES_SURFACE=cli_local in output, got: {:?}",
             result.output
         );
+    }
+}
+
+#[cfg(test)]
+mod bound_sandbox_tests {
+    use super::*;
+
+    #[test]
+    fn a_bound_thread_uses_its_own_directory() {
+        bind_sandbox("bound-a", PathBuf::from("/tmp/a"));
+        bind_sandbox("bound-b", PathBuf::from("/tmp/b"));
+        assert_eq!(sandbox_dir_for(Some("bound-a")), PathBuf::from("/tmp/a"));
+        assert_eq!(sandbox_dir_for(Some("bound-b")), PathBuf::from("/tmp/b"));
+        assert_ne!(sandbox_dir_for(Some("other")), PathBuf::from("/tmp/a"));
     }
 }

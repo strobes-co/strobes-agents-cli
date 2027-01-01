@@ -69,6 +69,8 @@ pub struct WorkspaceFile_ {
     pub is_folder: bool,
     #[serde(default)]
     pub size: u64,
+    #[serde(default, rename = "lastModified")]
+    pub last_modified: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -141,6 +143,9 @@ pub struct SlashCmd {
     pub description: String,
     #[serde(default)]
     pub argument_hint: String,
+    /// "skill", or one of the server's own.
+    #[serde(default)]
+    pub source: String,
 }
 
 /// Built-in model IDs from the backend's `llm_model_choices` constant.
@@ -169,6 +174,9 @@ pub const BUILTIN_MODELS: &[(i64, &str)] = &[
     (19,  "MiniMax M2.5"),
     (17,  "Kimi K2 Thinking"),
     (34,  "Kimi K3"),
+    (47,  "Kimi K3.1 Pro"),
+    (48,  "Claude Mythos 5.2"),
+    (49,  "Amazon Ergo 1.0"),
     (30,  "GPT-5.6 Sol"),
     (31,  "GPT-5.6 Terra"),
     (32,  "GPT-5.6 Luna"),
@@ -183,6 +191,20 @@ pub const BUILTIN_MODELS: &[(i64, &str)] = &[
     (28,  "Gemma 4 26B-A4B"),
 ];
 
+/// Give built-in models their names. The server has none for some of them and
+/// sends the engine's id with no provider ("deepseek-v4.1-flash" for SAI).
+pub fn name_models(list: &mut serde_json::Value) {
+    for m in list.get_mut("models").and_then(|m| m.as_array_mut()).into_iter().flatten() {
+        if !m["provider"].is_null() {
+            continue;
+        }
+        let id = m["id"].as_i64();
+        if let Some((_, name)) = BUILTIN_MODELS.iter().find(|(known, _)| Some(*known) == id) {
+            m["name"] = serde_json::json!(name);
+        }
+    }
+}
+
 /// The org's models as the server lists them (`/cli/models/`), once loaded;
 /// `BUILTIN_MODELS` until then (or against a server without the route).
 static LIVE_MODELS: std::sync::RwLock<Vec<(i64, String)>> = std::sync::RwLock::new(Vec::new());
@@ -196,6 +218,18 @@ pub fn models() -> Vec<(i64, String)> {
     live
 }
 
+/// Those on this computer, listed right after the default. Replaces the ones there.
+pub fn add_models(own: Vec<(i64, String)>) {
+    if let Ok(mut all) = LIVE_MODELS.write() {
+        if all.is_empty() {
+            *all = BUILTIN_MODELS.iter().map(|&(id, n)| (id, n.to_string())).collect();
+        }
+        all.retain(|(_, n)| crate::local_models::is_offered(n).is_none());
+        let at = all.len().min(1);
+        all.splice(at..at, own);
+    }
+}
+
 /// `/model <query>`: an exact id, else the matching model with the highest
 /// version number (ties → the plainer, shorter name). "sonnet" → Sonnet 5.5,
 /// "opus" → Opus 5.5, "sai" → SAI.
@@ -203,6 +237,11 @@ pub fn find_model(query: &str) -> Option<(i64, String)> {
     let q = query.trim().to_lowercase();
     let all = models();
     if let Some(hit) = all.iter().find(|(id, _)| id.to_string() == q) {
+        return Some(hit.clone());
+    }
+    // Its whole name, of a model on this computer without where it is.
+    let plain = |n: &str| crate::local_models::is_offered(n).unwrap_or(n).to_lowercase();
+    if let Some(hit) = all.iter().find(|(_, n)| plain(n) == q || format!("{}:latest", plain(n)) == q) {
         return Some(hit.clone());
     }
     let version = |name: &str| -> f64 {
@@ -233,8 +272,30 @@ pub fn model_name(id: Option<i64>) -> String {
     }
 }
 
+/// The server has no such thing, or is older than it. By the start of what
+/// `cli_error` writes: "404" may also be in an address or an id.
+pub fn is_missing(e: &anyhow::Error) -> bool {
+    e.to_string().starts_with("HTTP 404")
+}
+
+/// An error with what caused it: reqwest's own words stop at "error sending
+/// request", whether it was the address, the network or the certificate.
+pub fn why(e: &dyn std::error::Error) -> String {
+    let mut text = e.to_string();
+    let mut cause = e.source();
+    while let Some(c) = cause {
+        let said = c.to_string();
+        if !text.contains(&said) {
+            text.push_str(&format!(": {said}"));
+        }
+        cause = c.source();
+    }
+    text
+}
+
+#[derive(Clone)]
 pub struct ApiClient {
-    profile: Profile,
+    pub profile: Profile,
     http: reqwest::Client,
 }
 
@@ -292,7 +353,7 @@ impl ApiClient {
         if let Some(b) = body {
             req = req.json(&b);
         }
-        let resp = req.send().await.map_err(|e| anyhow!("{method} {url}: {e}"))?;
+        let resp = req.send().await.map_err(|e| anyhow!("{method} {url}: {}", why(&e)))?;
         let status = resp.status().as_u16();
         Ok((status, resp.text().await.unwrap_or_default()))
     }
@@ -332,7 +393,7 @@ impl ApiClient {
         let status = resp.status();
         let body = resp.text().await.unwrap_or_default();
         if !status.is_success() {
-            return Err(anyhow!("GET {path} -> HTTP {}: {}", status.as_u16(), trunc(&body, 300)));
+            return Err(Self::cli_error(status.as_u16(), &body));
         }
         Ok(serde_json::from_str(&body).unwrap_or(serde_json::Value::Null))
     }
@@ -348,7 +409,8 @@ impl ApiClient {
 
     /// Load the org's model list (custom models included) for /model.
     pub async fn load_models(&self) -> Result<()> {
-        let v = self.cli_json("GET", "/cli/models/", None).await?;
+        let mut v = self.cli_json("GET", "/cli/models/", None).await?;
+        name_models(&mut v);
         let default_name = v
             .get("default_id")
             .and_then(|d| d.as_i64())
@@ -488,6 +550,35 @@ impl ApiClient {
         Ok(v.as_array().cloned().unwrap_or_default())
     }
 
+    /// All of a chat's saved events, oldest first.
+    pub async fn get_all_thread_events(&self, thread_id: &str) -> Result<Vec<serde_json::Value>> {
+        let (mut all, mut after) = (Vec::new(), 0);
+        loop {
+            let page = self.get_thread_events(thread_id, after, 2000).await?;
+            let count = page.len();
+            let last = page.last().and_then(|e| e["seq"].as_i64()).unwrap_or(after);
+            all.extend(page);
+            // A round number may be a full page, where the server gives fewer.
+            if last <= after || count % 100 != 0 {
+                return Ok(all);
+            }
+            after = last;
+        }
+    }
+
+    /// The files in one folder of the workspace ("" is all of it), or everything
+    /// below it: that takes half a minute for a workspace of 100,000 files.
+    pub async fn list_workspace_folder(&self, workspace_id: &str, folder: &str, recursive: bool) -> Result<Vec<WorkspaceFile_>> {
+        let query: String = url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("recursive", if recursive { "true" } else { "false" })
+            .append_pair("path", folder)
+            .finish();
+        let path = self.org_path(&format!("/cli/workspaces/{workspace_id}/files/?{query}"));
+        let limit = std::time::Duration::from_secs(if recursive { 180 } else { 20 });
+        let v = self.get_json_timeout(&path, limit, "the workspace's files couldn't be listed").await?;
+        Ok(serde_json::from_value(v)?)
+    }
+
     pub async fn list_workspace_files(&self, workspace_id: &str, recursive: bool) -> Result<Vec<WorkspaceFile_>> {
         let path = self.org_path(&format!(
             "/cli/workspaces/{workspace_id}/files/?recursive={recursive}"
@@ -516,6 +607,7 @@ impl ApiClient {
         content: Vec<u8>,
     ) -> Result<()> {
         let url = self.url(&self.org_path(&format!("/cli/workspaces/{workspace_id}/upload/")))?;
+        let size = content.len() as u64;
         let resp = self
             .http
             .post(&url)
@@ -523,6 +615,8 @@ impl ApiClient {
             .header("Authorization", format!("token {}", self.profile.master_key))
             .header("Content-Type", "application/octet-stream")
             .body(content)
+            // Room for a slow line, but an end: a request that hangs would hold up its file for good.
+            .timeout(std::time::Duration::from_secs(60 + size / 50_000))
             .send()
             .await?;
         let status = resp.status();
@@ -546,12 +640,33 @@ impl ApiClient {
     /// Bytes of ONE workspace file (presigned URL → GET), for incremental
     /// refreshes of the local mirror. `Ok(None)` when the file is gone.
     pub async fn download_workspace_file(&self, workspace_id: &str, path: &str) -> Result<Option<Vec<u8>>> {
+        match self.open_workspace_file(workspace_id, path).await? {
+            Some(resp) => Ok(Some(resp.bytes().await?.to_vec())),
+            None => Ok(None),
+        }
+    }
+
+    /// The same into a file, a piece at a time: they can be hundreds of MB.
+    /// `Ok(false)` when it is gone.
+    pub async fn download_workspace_file_to(&self, workspace_id: &str, path: &str, dest: &std::path::Path) -> Result<bool> {
+        use tokio::io::AsyncWriteExt;
+        let Some(mut resp) = self.open_workspace_file(workspace_id, path).await? else { return Ok(false) };
+        let mut file = tokio::fs::File::create(dest).await?;
+        while let Some(piece) = resp.chunk().await? {
+            file.write_all(&piece).await?;
+        }
+        file.flush().await?;
+        Ok(true)
+    }
+
+    async fn open_workspace_file(&self, workspace_id: &str, path: &str) -> Result<Option<reqwest::Response>> {
         let url = self.url(&self.org_path(&format!("/cli/workspaces/{workspace_id}/file-url/")))?;
         let resp = self
             .http
             .get(&url)
             .query(&[("path", path)])
             .header("Authorization", format!("token {}", self.profile.master_key))
+            .timeout(std::time::Duration::from_secs(20))
             .send()
             .await?;
         if resp.status().as_u16() == 404 {
@@ -565,8 +680,16 @@ impl ApiClient {
         let v: serde_json::Value = resp.json().await?;
         let presigned = v.get("url").and_then(|u| u.as_str())
             .ok_or_else(|| anyhow!("no url in file-url response"))?;
-        let bytes = reqwest::Client::new().get(presigned).send().await?.error_for_status()?.bytes().await?;
-        Ok(Some(bytes.to_vec()))
+        // One client for all: a new one would shake hands with the storage anew for each file.
+        static STORAGE: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+        let storage = STORAGE.get_or_init(|| {
+            reqwest::Client::builder()
+                .connect_timeout(std::time::Duration::from_secs(15))
+                .read_timeout(std::time::Duration::from_secs(60))
+                .build()
+                .unwrap_or_default()
+        });
+        Ok(Some(storage.get(presigned).send().await?.error_for_status()?))
     }
 
     /// Download the workspace zip bytes (presigned URL → GET).
@@ -662,7 +785,7 @@ impl ApiClient {
         let status = resp.status();
         let text = resp.text().await.unwrap_or_default();
         if !status.is_success() {
-            return Err(anyhow!("POST {path} -> HTTP {}: {}", status.as_u16(), trunc(&text, 300)));
+            return Err(Self::cli_error(status.as_u16(), &text));
         }
         Ok(serde_json::from_str(&text).unwrap_or(serde_json::Value::Null))
     }
@@ -701,13 +824,20 @@ impl ApiClient {
     // plain REST. This is the CLI's only real GraphQL client.
 
     async fn graphql_query(&self, query: &str) -> Result<serde_json::Value> {
-        let url = format!("{}/api/public/graphql/", self.profile.http_base()?);
+        self.graphql(query, serde_json::json!({})).await
+    }
+
+    /// The public GraphQL API. Its answer as it came: errors are in `errors`.
+    pub async fn graphql(&self, query: &str, variables: serde_json::Value) -> Result<serde_json::Value> {
+        // Browser sign-in stores the origin with "/api" on it.
+        let base = self.profile.http_base()?;
+        let url = format!("{}/api/public/graphql/", base.trim_end_matches("/api"));
         let resp = self
             .http
             .post(&url)
             .header("Authorization", format!("token {}", self.profile.master_key))
             .header("Accept", "application/json")
-            .json(&serde_json::json!({ "query": query }))
+            .json(&serde_json::json!({ "query": query, "variables": variables }))
             .timeout(std::time::Duration::from_secs(20))
             .send()
             .await
@@ -791,7 +921,7 @@ impl ApiClient {
         let status = resp.status();
         let text = resp.text().await.unwrap_or_default();
         if !status.is_success() {
-            return Err(anyhow!("DELETE {path} -> HTTP {}: {}", status.as_u16(), trunc(&text, 300)));
+            return Err(Self::cli_error(status.as_u16(), &text));
         }
         Ok(serde_json::from_str(&text).unwrap_or(serde_json::Value::Null))
     }
@@ -884,13 +1014,6 @@ impl ApiClient {
         self.workflow_action(workspace_id, "pause", serde_json::json!({})).await
     }
 
-    /// Pause because this CLI is leaving (TUI closed / lost). Tagged so the
-    /// server knows it may auto-resume when a CLI reattaches — unlike a manual
-    /// `pause`, which stays paused until the user resumes.
-    pub async fn pause_workflow_on_exit(&self, workspace_id: &str) -> Result<()> {
-        self.workflow_action(workspace_id, "pause", serde_json::json!({ "reason": "cli_exit" })).await
-    }
-
     pub async fn resume_workflow(&self, workspace_id: &str) -> Result<()> {
         self.workflow_action(workspace_id, "resume", serde_json::json!({})).await
     }
@@ -918,13 +1041,6 @@ impl ApiClient {
 
     pub async fn advance_workflow_phase(&self, workspace_id: &str) -> Result<()> {
         self.workflow_action(workspace_id, "advance", serde_json::json!({})).await
-    }
-
-    /// Presence heartbeat for a CLI-local workflow. The CLI is the execution
-    /// surface (it services `tool.local_execute`), so the server pauses the
-    /// workflow if these stop arriving. Sent periodically while attached.
-    pub async fn heartbeat_workflow(&self, workspace_id: &str) -> Result<()> {
-        self.workflow_action(workspace_id, "heartbeat", serde_json::json!({})).await
     }
 
     pub async fn detach_workflow(&self, workspace_id: &str) -> Result<()> {
@@ -1154,7 +1270,21 @@ mod trunc_tests {
 
 #[cfg(test)]
 mod model_tests {
-    use super::find_model;
+    use super::{find_model, name_models};
+
+    #[test]
+    fn engine_ids_get_their_names() {
+        let mut v = serde_json::json!({"models": [
+            {"id": 46, "name": "deepseek-v4.1-flash", "provider": null},
+            {"id": 49, "name": "us.amazon.ergo-1.0", "provider": null},
+            {"id": 44, "name": "GLM 5.3", "provider": "bedrock"},
+            {"id": 1006, "name": "Mine", "provider": "byom"},
+            {"id": 777, "name": "new-engine", "provider": null},
+        ]});
+        name_models(&mut v);
+        let names: Vec<_> = v["models"].as_array().unwrap().iter().map(|m| m["name"].as_str().unwrap()).collect();
+        assert_eq!(names, ["SAI", "Amazon Ergo 1.0", "GLM 5.3", "Mine", "new-engine"]);
+    }
 
     #[test]
     fn model_queries_pick_the_newest_plain_match() {

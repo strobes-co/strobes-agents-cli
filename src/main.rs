@@ -6,24 +6,15 @@
 //! its tools locally (the user's machine is the sandbox).
 
 mod analyzer_registry;
-mod hooks;
-mod jobs;
-mod api;
 mod app;
-mod browser;
-mod cache;
 mod commands;
-mod config;
-mod local;
-mod mcp;
 mod mcp_serve;
-mod project;
-mod pack;
 mod markdown;
 mod picker;
-mod pulse;
 mod remote_wf_tui;
-mod wsync;
+
+// Shared with the desktop app; `crate::api` & co. keep working through these.
+use strobes_core::{api, auth, browser, cache, config, hooks, jobs, local, local_models, local_work, mcp, model_servers, pack, project, pulse, wsync};
 
 use anyhow::{anyhow, Context, Result};
 use clap::{Args, Parser, Subcommand};
@@ -243,6 +234,27 @@ enum McpAction {
     Serve,
     /// Show configured MCP servers and their tools.
     List,
+    /// Sign in to a hosted MCP server through the browser.
+    Login { name: String },
+    /// Forget that sign-in.
+    Logout { name: String },
+}
+
+#[derive(Subcommand)]
+enum ModelsCmd {
+    /// Add a model server that speaks OpenAI's API (vLLM, llama.cpp, …). Asks for
+    /// its API key, or takes it from STROBES_MODEL_API_KEY.
+    Add {
+        /// Such as http://localhost:8000/v1
+        url: String,
+        /// The model there; needed if it has several.
+        name: Option<String>,
+        /// Tokens it reads at once, if the server doesn't say.
+        #[arg(long, value_name = "TOKENS")]
+        context: Option<u64>,
+    },
+    /// Remove a model server, as `strobes models` names it.
+    Remove { name: String },
 }
 
 #[derive(Subcommand)]
@@ -262,6 +274,11 @@ enum Cmd {
         /// Force the thread picker / create a new thread instead of resuming.
         #[arg(long)]
         new: bool,
+    },
+    /// Models on this computer for agents to run on, and your own model servers.
+    Models {
+        #[command(subcommand)]
+        action: Option<ModelsCmd>,
     },
     /// Sign in through the browser (or `--key` to paste a MasterKey).
     Login {
@@ -451,8 +468,8 @@ enum Cmd {
         #[arg(long, value_name = "LEVEL")]
         reasoning: Option<String>,
     },
-    /// Run cloud workflows: attach a template, watch it stream live, and control it.
-    /// All execution happens on the Strobes cloud; the CLI is a live client.
+    /// Workflows: start one, watch it live, and control it. Its agents run their
+    /// commands and browsers on this computer.
     Workflow {
         #[command(subcommand)]
         sub: WorkflowCmd,
@@ -553,14 +570,14 @@ enum Cmd {
 
 #[derive(Subcommand)]
 enum WorkflowCmd {
-    /// List available cloud workflow templates (built-in and custom:).
+    /// List available workflow templates (built-in and custom:).
     Templates,
     /// Show the workflow currently attached to a workspace.
     Status {
         #[arg(long, short)]
         workspace: Option<String>,
     },
-    /// Attach a workflow template to a workspace, start it in the cloud, and
+    /// Attach a workflow template to a workspace, start it on this computer, and
     /// open the live streaming TUI (use --no-watch to just start it).
     Attach {
         #[arg(long, short)]
@@ -1053,35 +1070,88 @@ enum CicdCmd {
     },
 }
 
-/// Restore the default SIGPIPE disposition on Unix.
-///
-/// Rust sets SIGPIPE to SIG_IGN before `main`, so a write to a closed pipe returns
-/// EPIPE and the stdout machinery panics instead of the process dying quietly the
-/// way every other CLI does. That makes `strobes status | head -1` print a Rust
-/// panic and backtrace note — measured 8/8 runs, and 5/5 on v0.8.2, so it predates
-/// the pack work. It bites `status` in particular because its connectivity and
-/// update checks print asynchronously, after `head` has already gone away.
-///
-/// Restoring SIG_DFL is what tools meant to be piped do; the process is then
-/// terminated by the signal, which is the behaviour `head`/`grep -q` callers
-/// expect.
-#[cfg(unix)]
-fn restore_default_sigpipe() {
-    // SAFETY: setting a signal disposition to the default is async-signal-safe and
-    // is done once, before any threads are spawned.
-    unsafe {
-        libc::signal(libc::SIGPIPE, libc::SIG_DFL);
-    }
+/// `strobes … | head` closes the pipe early, on which `println!` panics. That ends
+/// the program quietly. Not by the signal for it: that also comes from the pipes to
+/// programs started here, and one of those ending must not end this.
+fn end_with_its_reader() {
+    let before = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let said = info.payload().downcast_ref::<String>().map(String::as_str).unwrap_or("");
+        if said.starts_with("failed printing to std") {
+            std::process::exit(141);
+        }
+        before(info);
+    }));
 }
-
-#[cfg(not(unix))]
-fn restore_default_sigpipe() {}
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    restore_default_sigpipe();
-    let cli = Cli::parse_from(subcommand_first(std::env::args().collect()));
+    let result = run().await;
+    // Results still on their way to the workspace.
+    wsync::finish(std::time::Duration::from_secs(60)).await;
+    mcp::stop_all();
+    match result {
+        Err(e) if e.downcast_ref::<std::io::Error>().is_some_and(|e| e.kind() == std::io::ErrorKind::BrokenPipe) => std::process::exit(141),
+        result => result,
+    }
+}
+
+/// Where an option's value is in the arguments: which one, and from which byte of it
+/// (`-m x`, `-mx`, `--model x`, `--model=x`).
+fn option_at(args: &[String], short: &str, long: &[&str]) -> Option<(usize, usize)> {
+    // What follows `--` is a prompt.
+    let end = args.iter().position(|a| a == "--").unwrap_or(args.len());
+    args[..end].iter().enumerate().skip(1).find_map(|(i, a)| {
+        if (!short.is_empty() && a == short) || long.contains(&a.as_str()) {
+            return (i + 1 < end).then_some((i + 1, 0));
+        }
+        if let Some(l) = long.iter().find(|l| a.starts_with(&format!("{l}="))) {
+            return Some((i, l.len() + 1));
+        }
+        (!short.is_empty() && a.starts_with(short)).then(|| (i, short.len() + usize::from(a[short.len()..].starts_with('='))))
+    })
+}
+
+/// `-m <name>` as `-m <id>`, for every command. A model on this computer is made
+/// ready for it, and answered for while the command runs.
+async fn with_model(mut args: Vec<String>, cfg: &Config) -> Result<Vec<String>> {
+    let Some((at, from)) = option_at(&args, "-m", &["--model"]) else { return Ok(args) };
+    let asked = args[at][from..].to_string();
+    let number = asked.parse::<i64>().ok();
+    // `watch -m 5` is minutes; an organization's own models begin at 1000.
+    if number.is_some_and(|n| n < 1000) || asked.starts_with('-') {
+        return Ok(args);
+    }
+    let tenant = option_at(&args, "", &["--tenant", "--profile"]).map_or_else(|| cfg.current_profile.clone(), |(i, from)| args[i][from..].to_string());
+    let profile = cfg.profile_for(&tenant);
+    if !profile.is_complete() {
+        return Ok(args);
+    }
+    if number.is_none() {
+        let client = api::ApiClient::new(profile.clone())?;
+        let _ = client.load_models().await;
+        let not_offered = local_models::offer(&client).await;
+        let (id, name) = api::find_model(&asked).ok_or_else(|| match not_offered.iter().find(|(n, _)| n.to_lowercase().contains(&asked.to_lowercase())) {
+            Some((name, why)) => anyhow!("{name} is on this computer, but {why}"),
+            None => anyhow!("no model matches “{asked}” (`/model` in a chat lists them)"),
+        })?;
+        let id = if id < 0 {
+            eprintln!("getting {} ready…", local_models::is_offered(&name).unwrap_or(&name));
+            local_models::pick_offered(&profile, &name).await?
+        } else {
+            id
+        };
+        args[at].replace_range(from.., &id.to_string());
+    }
+    local_models::serve(&profile);
+    Ok(args)
+}
+
+async fn run() -> Result<()> {
+    end_with_its_reader();
+    config::keep_private();
     let mut cfg = Config::load();
+    let cli = Cli::parse_from(subcommand_first(with_model(std::env::args().collect(), &cfg).await?));
     // Select the tenant for this run without mutating the stored default.
     let tenant = cli.tenant.clone().unwrap_or_else(|| cfg.current_profile.clone());
     let profile = cfg.profile_for(&tenant);
@@ -1135,41 +1205,8 @@ async fn main() -> Result<()> {
         }
         let mut terminal = ratatui::init();
         enable_mouse();
-        let mut r = chat_flow(&mut terminal, &mut cfg, &tenant, profile, launch, cli.workspace.clone(), cli.model, None, initial).await;
-        // `/login` / `/logout` leave the TUI to run in the plain terminal.
-        loop {
-            let after = AFTER_CHAT.lock().unwrap().take();
-            match after {
-                Some(AfterChat::Login) => {
-                    disable_mouse();
-                    ratatui::restore();
-                    match browser_login(&mut cfg, &tenant, None, None).await {
-                        Ok(()) => {
-                            cfg = Config::load();
-                            let profile = cfg.profile_for(&tenant);
-                            terminal = ratatui::init();
-                            enable_mouse();
-                            r = chat_flow(&mut terminal, &mut cfg, &tenant, profile, Launch::Fresh, None, cli.model, None, None).await;
-                        }
-                        Err(e) => {
-                            eprintln!("  {e}");
-                            return Ok(());
-                        }
-                    }
-                }
-                Some(AfterChat::Logout) => {
-                    disable_mouse();
-                    ratatui::restore();
-                    let _ = crossterm::execute!(std::io::stdout(), crossterm::terminal::SetTitle(""));
-                    return cmd_logout(&mut cfg, &tenant);
-                }
-                None => break,
-            }
-        }
-        disable_mouse();
-        ratatui::restore();
-        let _ = crossterm::execute!(std::io::stdout(), crossterm::terminal::SetTitle(""));
-        return r;
+        let r = chat_flow(&mut terminal, &mut cfg, &tenant, profile, launch, cli.workspace.clone(), cli.model, None, initial).await;
+        return settle_after_chat(&mut terminal, &mut cfg, &tenant, cli.model, r).await;
     }
 
     match cli.cmd.unwrap() {
@@ -1191,6 +1228,23 @@ async fn main() -> Result<()> {
             mcp::start_all();
             mcp::wait_ready(std::time::Duration::from_secs(20)).await;
             run_command_cli(&profile, "mcp", &[], None).await
+        }
+        Cmd::Mcp { action: McpAction::Login { name } } => {
+            mcp::sign_in(&name, |page| {
+                if open_browser(page) {
+                    println!("Finish signing in to {name} in your browser. If it didn't open, go to:\n{page}");
+                } else {
+                    println!("Open this address to sign in to {name}:\n{page}");
+                }
+            })
+            .await?;
+            println!("Signed in to {name}.");
+            Ok(())
+        }
+        Cmd::Mcp { action: McpAction::Logout { name } } => {
+            strobes_core::mcp_auth::forget(&name)?;
+            println!("Signed out of {name} on this computer.");
+            Ok(())
         }
         Cmd::Skills { args } => run_command_cli(&profile, "skills", &args, None).await,
         Cmd::Memory { args } => run_command_cli(&profile, "memory", &args, None).await,
@@ -1228,6 +1282,7 @@ async fn main() -> Result<()> {
         }
         Cmd::Pull { workspace, dir } => cmd_pull(&mut cfg, &profile, workspace, dir).await,
         Cmd::Push { files, workspace, dir } => cmd_push(&cfg, &profile, files, workspace, dir).await,
+        Cmd::Models { action } => cmd_models(action).await,
         Cmd::Chat { thread, workspace, model, reasoning, new } => {
             let reasoning = reasoning;
             // Enter the alternate screen ONCE for the whole interactive flow
@@ -1251,10 +1306,7 @@ async fn main() -> Result<()> {
                 (None, false) => Launch::Pick,
             };
             let r = chat_flow(&mut terminal, &mut cfg, &tenant, profile, launch, workspace, model, reasoning, None).await;
-            disable_mouse();
-            ratatui::restore();
-            let _ = crossterm::execute!(std::io::stdout(), crossterm::terminal::SetTitle(""));
-            r
+            settle_after_chat(&mut terminal, &mut cfg, &tenant, model, r).await
         }
         Cmd::Probe { thread, send, secs, model, reasoning } => cmd_probe(&profile, &thread, send, secs, model, reasoning).await,
         Cmd::Workflow { sub } => cmd_workflow(profile, sub, &tenant).await,
@@ -1294,6 +1346,51 @@ async fn main() -> Result<()> {
             cmd_export(&profile, workspace, thread, dir, &format, messages_only).await
         }
     }
+}
+
+/// After a chat closed, however it was opened: `/login` and `/logout` leave it to
+/// run in the plain terminal, which this restores in any case.
+async fn settle_after_chat(terminal: &mut ratatui::DefaultTerminal, cfg: &mut Config, tenant: &str, model: Option<i64>, mut r: Result<()>) -> Result<()> {
+    // `/login` / `/logout` leave the TUI to run in the plain terminal.
+    loop {
+        let after = AFTER_CHAT.lock().unwrap().take();
+        match after {
+            Some(AfterChat::Login) => {
+                disable_mouse();
+                ratatui::restore();
+                match browser_login(cfg, tenant, None, None).await {
+                    Ok(()) => {
+                        *cfg = Config::load();
+                        let profile = cfg.profile_for(tenant);
+                        *terminal = ratatui::init();
+                        enable_mouse();
+                        r = chat_flow(terminal, cfg, tenant, profile, Launch::Fresh, None, model, None, None).await;
+                    }
+                    Err(e) => {
+                        eprintln!("  {e}");
+                        return Ok(());
+                    }
+                }
+            }
+            Some(AfterChat::Logout) => {
+                disable_mouse();
+                ratatui::restore();
+                let _ = crossterm::execute!(std::io::stdout(), crossterm::terminal::SetTitle(""));
+                return cmd_logout(cfg, tenant);
+            }
+            None => break,
+        }
+    }
+    disable_mouse();
+    ratatui::restore();
+    let _ = crossterm::execute!(std::io::stdout(), crossterm::terminal::SetTitle(""));
+    r
+}
+
+/// Did the chat just closed ask to sign in or out? Whatever it was opened from
+/// makes way.
+pub fn leaves_after_chat() -> bool {
+    AFTER_CHAT.lock().unwrap_or_else(|e| e.into_inner()).is_some()
 }
 
 /// The interactive chat flow: pick a workspace → thread (unless given), persist
@@ -1345,12 +1442,12 @@ async fn chat_flow(
                         WsChoice::Pick(w) => {
                             // Count this open for "recent" ranking next time.
                             if let Some(id) = &w {
-                                cfg.record_workspace_open(id);
+                                let _ = cfg.change(|c| c.record_workspace_open(id));
                             }
                             profile.workspace_id = w;
                         }
                         WsChoice::Created { id, setup_thread, prompt } => {
-                            cfg.record_workspace_open(&id);
+                            let _ = cfg.change(|c| c.record_workspace_open(&id));
                             profile.workspace_id = Some(id);
                             if let Some(t) = setup_thread {
                                 // Jump straight into the setup chat with the prompt.
@@ -1374,12 +1471,13 @@ async fn chat_flow(
     };
     // Persist the binding to the selected tenant's profile.
     {
-        let p = cfg.profile_mut(tenant);
-        p.thread_id = Some(thread_id.clone());
-        if profile.workspace_id.is_some() {
-            p.workspace_id = profile.workspace_id.clone();
-        }
-        let _ = cfg.save();
+        let _ = cfg.change(|c| {
+            let p = c.profile_mut(tenant);
+            p.thread_id = Some(thread_id.clone());
+            if profile.workspace_id.is_some() {
+                p.workspace_id = profile.workspace_id.clone();
+            }
+        });
     }
     run_chat(terminal, tenant, profile, thread_id, model, reasoning, initial_msg, open_resume).await
 }
@@ -1553,6 +1651,9 @@ async fn resolve_workspace_interactive(
             picker::LiveNav::Shortcut { id, flag } => {
                 if flag && id != "__new__" && id != "__none__" {
                     let _ = remote_wf_tui::run(terminal, &client, id, profile.clone(), tenant.to_string()).await;
+                    if leaves_after_chat() {
+                        return Ok(WsChoice::Quit);
+                    }
                     terminal.clear()?;
                 }
                 // else: Tab on New / No-workspace / a workflow-less row — ignore.
@@ -1703,8 +1804,7 @@ async fn cmd_bind(
         }
     };
 
-    cfg.profile_mut(tenant).workspace_id = Some(ws_id.clone());
-    cfg.save()?;
+    cfg.change(|c| c.profile_mut(tenant).workspace_id = Some(ws_id.clone()))?;
     println!("✔ bound workspace {ws_id}");
 
     if download {
@@ -2043,31 +2143,12 @@ async fn extract_workspace_zip(
     client: &api::ApiClient,
     ws_id: &str,
     target: &std::path::Path,
-) -> Result<usize> {
-    std::fs::create_dir_all(target)?;
-    let url = client.workspace_download_url(ws_id).await?;
-    let bytes = reqwest::Client::new().get(&url).send().await?.bytes().await?;
-    let reader = std::io::Cursor::new(bytes);
-    let mut archive = zip::ZipArchive::new(reader)?;
-    let mut count = 0;
-    for i in 0..archive.len() {
-        let mut entry = archive.by_index(i)?;
-        let out = match entry.enclosed_name() {
-            Some(p) => target.join(p),
-            None => continue,
-        };
-        if entry.is_dir() {
-            std::fs::create_dir_all(&out)?;
-        } else {
-            if let Some(parent) = out.parent() {
-                std::fs::create_dir_all(parent)?;
-            }
-            let mut f = std::fs::File::create(&out)?;
-            std::io::copy(&mut entry, &mut f)?;
-            count += 1;
-        }
-    }
-    Ok(count)
+) -> Result<Vec<String>> {
+    let bytes = client.download_workspace_bytes(ws_id).await?;
+    let target = target.to_path_buf();
+    tokio::task::spawn_blocking(move || extract_zip_bytes(bytes, &target))
+        .await
+        .map_err(|e| anyhow!("extract task failed: {e}"))?
 }
 
 async fn download_workspace(
@@ -2081,15 +2162,13 @@ async fn download_workspace(
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|| workspace_sandbox_path(ws_id));
     println!("• downloading workspace {ws_id} → {}", target.display());
-    let count = extract_workspace_zip(&client, ws_id, &target).await?;
-    // If this landed at the same default path `chat`/`send`/`workflow` sync
-    // to, mark it so they see this download rather than redundantly
-    // re-fetching everything on the next open.
+    let files = extract_workspace_zip(&client, ws_id, &target).await?;
+    // The path `chat`/`send`/`workflow` mirror to: known to be in step.
     if target == workspace_sandbox_path(ws_id) {
-        let _ = mark_workspace_synced(&target);
+        wsync::adopt(&target, &files);
     }
-    cfg.workspace_dirs.insert(ws_id.to_string(), target.to_string_lossy().to_string());
-    cfg.save()?;
+    let count = files.len();
+    cfg.change(|c| c.workspace_dirs.insert(ws_id.to_string(), target.to_string_lossy().to_string()))?;
     println!("✔ {count} files extracted to {} (folder bound to workspace)", target.display());
     Ok(())
 }
@@ -2103,48 +2182,34 @@ fn workspace_sandbox_path(ws_id: &str) -> std::path::PathBuf {
     config::config_dir().join("workspaces").join(ws_id)
 }
 
-/// Marks `dir` as fully synced from the workspace, so future opens can skip
-/// re-downloading. Deliberately a dedicated sentinel file rather than "does
-/// the dir have anything in it" — the sandbox also accumulates incidental
-/// local files (todos.json, execute_code's temp snippets, an interrupted
-/// prior download) that aren't evidence of a completed sync, and trusting
-/// them meant a workspace that failed its first sync — or whose remote files
-/// changed after the sentinel-less "already" check first saw *anything*
-/// local — silently never synced again.
-const WORKSPACE_SYNC_MARKER: &str = ".strobes-sync-complete";
-
-fn workspace_is_synced(dir: &std::path::Path) -> bool {
-    dir.join(WORKSPACE_SYNC_MARKER).is_file()
-}
-
-fn mark_workspace_synced(dir: &std::path::Path) -> Result<()> {
-    std::fs::create_dir_all(dir)?;
-    std::fs::write(dir.join(WORKSPACE_SYNC_MARKER), b"")?;
-    Ok(())
-}
-
-/// Extract zip bytes into `target`, returning the file count (blocking).
-fn extract_zip_bytes(bytes: Vec<u8>, target: &std::path::Path) -> Result<usize> {
+/// Extract zip bytes into `target`, returning the files written (blocking). What
+/// is there already stays: it may be newer, or being written by a command.
+fn extract_zip_bytes(bytes: Vec<u8>, target: &std::path::Path) -> Result<Vec<String>> {
     std::fs::create_dir_all(target)?;
     let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes))?;
-    let mut count = 0;
+    let mut written = Vec::new();
+    let is_mirror = target.starts_with(config::config_dir().join("workspaces"));
     for i in 0..archive.len() {
         let mut entry = archive.by_index(i)?;
-        let out = match entry.enclosed_name() {
-            Some(p) => target.join(p),
-            None => continue,
-        };
+        let Some(rel) = entry.enclosed_name() else { continue };
+        // Commands run in the mirror; a folder of the user's own gets everything.
+        if is_mirror && !wsync::may_come(&rel.to_string_lossy().replace('\\', "/")) {
+            println!("  left out, as programs here would run it unasked: {}", rel.display());
+            continue;
+        }
+        let out = target.join(&rel);
         if entry.is_dir() {
             std::fs::create_dir_all(&out)?;
-        } else {
-            if let Some(parent) = out.parent() {
-                std::fs::create_dir_all(parent)?;
-            }
-            std::io::copy(&mut entry, &mut std::fs::File::create(&out)?)?;
-            count += 1;
+        } else if !out.exists() {
+            let folder = out.parent().unwrap_or(target);
+            std::fs::create_dir_all(folder)?;
+            let part = folder.join(format!(".strobes-part-{}", uuid::Uuid::new_v4().simple()));
+            std::io::copy(&mut entry, &mut std::fs::File::create(&part)?)?;
+            std::fs::rename(&part, &out)?;
+            written.push(rel.to_string_lossy().replace('\\', "/"));
         }
     }
-    Ok(count)
+    Ok(written)
 }
 
 /// Point the agent's local sandbox at the workspace folder IMMEDIATELY (so the
@@ -2187,32 +2252,15 @@ pub(crate) async fn sync_workspace_sandbox(
     let dir = workspace_sandbox_path(ws_id);
     std::env::set_var("STROBES_AI_SANDBOX", &dir);
     std::env::set_var("STROBES_AI_WORKSPACE_ID", ws_id);
-    if workspace_is_synced(&dir) {
-        let n = std::fs::read_dir(&dir).map(|d| d.count()).unwrap_or(0);
-        return Ok(WorkspaceSyncOutcome::Synced(n));
-    }
-    let client = api::ApiClient::new(profile.clone())?;
-    match client.download_workspace_bytes(ws_id).await {
-        Ok(bytes) => {
-            let d = dir.clone();
-            let count = tokio::task::spawn_blocking(move || extract_zip_bytes(bytes, &d))
-                .await
-                .map_err(|e| anyhow!("extract task failed: {e}"))??;
-            mark_workspace_synced(&dir)?;
-            Ok(WorkspaceSyncOutcome::Synced(count))
-        }
-        Err(e) => {
-            // An empty workspace (nothing to zip) is benign, not a failure —
-            // mark it synced too, so we don't hit the same 404 every run.
-            let msg = e.to_string();
-            if msg.contains("No files found to download") || msg.contains("HTTP 404") {
-                mark_workspace_synced(&dir)?;
-                Ok(WorkspaceSyncOutcome::Empty)
-            } else {
-                Err(e)
-            }
-        }
-    }
+    std::fs::create_dir_all(dir.join("docs"))?;
+    // A small workspace comes whole; of a large one, each command gets what it
+    // names (see wsync). Never as one zip: the server builds that from every file.
+    wsync::set_profile(&config::Profile { workspace_id: Some(ws_id.to_string()), ..profile.clone() });
+    wsync::before(ws_id, &dir, "", "").await;
+    Ok(match wsync::count(&dir) {
+        0 => WorkspaceSyncOutcome::Empty,
+        n => WorkspaceSyncOutcome::Synced(n),
+    })
 }
 
 /// Chat-TUI entry point: point the sandbox at the workspace folder
@@ -2228,18 +2276,15 @@ fn spawn_workspace_sync(
     std::env::set_var("STROBES_AI_SANDBOX", &dir);
     std::env::set_var("STROBES_AI_WORKSPACE_ID", &ws_id);
 
-    // Already mirrored: nothing worth saying (/files shows them).
-    if workspace_is_synced(&dir) {
-        return;
-    }
-
     tokio::spawn(async move {
         // Progress on the activity line, not the transcript.
         let _ = tx.send(pulse::AppEvent::Progress(Some("Syncing workspace files…".into())));
+        let had = wsync::count(&dir);
         let r = sync_workspace_sandbox(&profile, &ws_id).await;
         let _ = tx.send(pulse::AppEvent::Progress(None));
         match r {
-            Ok(WorkspaceSyncOutcome::Synced(n)) if n > 0 => {
+            Ok(WorkspaceSyncOutcome::Synced(n)) if n > had => {
+                let n = n - had;
                 let _ = tx.send(pulse::AppEvent::Notice(format!("synced {n} workspace files (/files to browse)")));
             }
             Ok(_) => {}
@@ -2366,7 +2411,7 @@ async fn cmd_send(
                     eprintln!("sandbox: {} ({n} file(s))", workspace_sandbox_path(ws).display());
                 }
                 Ok(WorkspaceSyncOutcome::Empty) if !print_mode => {
-                    eprintln!("sandbox: {} (workspace has no files yet)", workspace_sandbox_path(ws).display());
+                    eprintln!("sandbox: {} (no files here yet; those a command names are fetched)", workspace_sandbox_path(ws).display());
                 }
                 Ok(_) => {}
                 Err(e) => eprintln!("warning: workspace sync failed ({e}) — local tools will use an empty sandbox"),
@@ -2385,7 +2430,9 @@ async fn cmd_send(
     }
 
     let (tx, mut rx) = mpsc::unbounded_channel::<pulse::AppEvent>();
-    let handle = pulse::connect(p, &thread_id, tx, model, reasoning.clone()).await?;
+    // This run's workspace, not the one kept as the default.
+    let here = config::Profile { workspace_id: workspace_id.clone(), ..p.clone() };
+    let handle = pulse::connect(&here, &thread_id, tx, model, reasoning.clone()).await?;
     handle.send_user_message(&message);
 
     let json_mode = output_fmt == "json";
@@ -7668,6 +7715,84 @@ fn trunc(s: &str, n: usize) -> String {
     if s.chars().count() > n { format!("{}…", s.chars().take(n).collect::<String>()) } else { s.to_string() }
 }
 
+/// A secret from the keyboard, not shown.
+fn prompt_hidden(label: &str) -> Result<String> {
+    use crossterm::event::{read, Event, KeyCode, KeyEventKind, KeyModifiers};
+    use std::io::{IsTerminal, Write};
+    let mut said = String::new();
+    if !std::io::stdin().is_terminal() {
+        std::io::stdin().read_line(&mut said)?;
+        return Ok(said.trim().into());
+    }
+    eprint!("{label}: ");
+    std::io::stderr().flush()?;
+    crossterm::terminal::enable_raw_mode()?;
+    let done = loop {
+        match read() {
+            Ok(Event::Key(k)) if k.kind != KeyEventKind::Release => match k.code {
+                KeyCode::Enter => break Ok(()),
+                KeyCode::Char('c' | 'd') if k.modifiers.contains(KeyModifiers::CONTROL) => break Err(anyhow!("cancelled")),
+                KeyCode::Char(c) => said.push(c),
+                KeyCode::Backspace => { said.pop(); }
+                _ => {}
+            },
+            Ok(Event::Paste(t)) => said.push_str(&t),
+            Ok(_) => {}
+            Err(e) => break Err(e.into()),
+        }
+    };
+    crossterm::terminal::disable_raw_mode()?;
+    eprintln!();
+    done.map(|_| said.trim().to_string())
+}
+
+async fn cmd_models(action: Option<ModelsCmd>) -> Result<()> {
+    match action {
+        None => {
+            let all = local_models::find().await;
+            if all.is_empty() {
+                println!("No models here. Start Ollama or LM Studio, or add a server: strobes models add http://localhost:8000/v1");
+            }
+            for m in all {
+                let from = match m.runner {
+                    local_models::Runner::Ollama => "Ollama",
+                    local_models::Runner::LmStudio => "LM Studio",
+                    local_models::Runner::Server => "your server",
+                };
+                println!("{}  ({from}){}", m.name, m.problem.map(|p| format!("  {p}")).unwrap_or_default());
+            }
+        }
+        Some(ModelsCmd::Add { url, name, context }) => {
+            let key = match std::env::var("STROBES_MODEL_API_KEY") {
+                Ok(k) => k,
+                Err(_) => prompt_hidden("API key (Enter if it needs none)")?,
+            };
+            let name = match name {
+                Some(n) => n,
+                None => {
+                    let looked = model_servers::look(&url, &key).await?;
+                    match looked.models.as_slice() {
+                        [one] => one.model.clone(),
+                        _ if looked.is.is_some() => String::new(),
+                        [] => return Err(anyhow!("the server doesn't list its models: give the model's name after the address")),
+                        many => return Err(anyhow!("which one? Give its name after the address:\n  {}", many.iter().map(|m| m.model.as_str()).collect::<Vec<_>>().join("\n  "))),
+                    }
+                }
+            };
+            eprintln!("trying it…");
+            match model_servers::add(&url, &key, &name, context).await? {
+                Some(name) => println!("Added {name}. Pick it with /model in a chat, or: strobes -m \"{name}\""),
+                None => println!("The key is saved. Its models are listed by /model and `strobes models`."),
+            }
+        }
+        Some(ModelsCmd::Remove { name }) => {
+            model_servers::remove(&name)?;
+            println!("Removed {name}.");
+        }
+    }
+    Ok(())
+}
+
 /// Read one line from stdin, showing the current value (redacted if secret) as
 /// the default. An empty entry keeps the current value.
 fn prompt_line(label: &str, current: &str, secret: bool) -> Result<String> {
@@ -7696,24 +7821,6 @@ static AFTER_CHAT: std::sync::Mutex<Option<AfterChat>> = std::sync::Mutex::new(N
 enum AfterChat {
     Login,
     Logout,
-}
-
-/// API root (`…/api/v1`) for a Strobes URL the user typed.
-fn api_v1_for(url: &str) -> String {
-    let mut u = url.trim().trim_end_matches('/').to_string();
-    if !u.starts_with("http://") && !u.starts_with("https://") {
-        u = format!("https://{u}");
-    }
-    if u.ends_with("/api") { format!("{u}/v1") } else { format!("{u}/api/v1") }
-}
-
-/// Web app URL for a Strobes URL (same host unless overridden).
-fn web_for(url: &str) -> String {
-    let mut u = url.trim().trim_end_matches('/').to_string();
-    if !u.starts_with("http://") && !u.starts_with("https://") {
-        u = format!("https://{u}");
-    }
-    u.trim_end_matches("/api").to_string()
 }
 
 /// Run a chat command from the shell (`strobes skills`, `strobes runs`, …).
@@ -7770,49 +7877,12 @@ async fn browser_login(cfg: &mut Config, tenant: &str, url: Option<String>, web_
         }
         None => remembered.unwrap_or_else(|| "https://app.strobes.co".into()),
     };
-    let api = api_v1_for(&url);
-    let web = web_url
-        .or_else(|| std::env::var("STROBES_WEB_URL").ok().filter(|w| !w.is_empty()))
-        .map(|w| w.trim_end_matches('/').to_string())
-        .unwrap_or_else(|| web_for(&url));
+    let web_url = web_url.or_else(|| std::env::var("STROBES_WEB_URL").ok().filter(|w| !w.is_empty()));
     let insecure = !current.verify_tls || std::env::var("STROBES_INSECURE").is_ok();
-    let http = reqwest::Client::builder()
-        .danger_accept_invalid_certs(insecure)
-        .user_agent(concat!("strobes-cli/", env!("CARGO_PKG_VERSION")))
-        .timeout(std::time::Duration::from_secs(20))
-        .build()?;
+    let login = auth::DeviceLogin::start(&url, web_url.as_deref(), insecure).await?;
+    let (link, user_code) = (&login.link, &login.user_code);
 
-    let host = std::process::Command::new("hostname").output().ok()
-        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-        .unwrap_or_default();
-    let who = std::env::var("USER").or_else(|_| std::env::var("USERNAME")).unwrap_or_default();
-    let client_name = match (who.is_empty(), host.is_empty()) {
-        (false, false) => format!("{who}@{host}"),
-        (true, false) => host,
-        _ => "strobes CLI".into(),
-    };
-    let start: serde_json::Value = match http
-        .post(format!("{api}/cli/auth/device/"))
-        .json(&serde_json::json!({ "client_name": client_name }))
-        .send()
-        .await
-    {
-        Ok(r) if r.status().is_success() => r.json().await?,
-        Ok(r) if r.status().as_u16() == 404 => {
-            return Err(anyhow!(
-                "{url} doesn't support browser sign-in yet — use `strobes login --key` with a MasterKey"
-            ))
-        }
-        Ok(r) => return Err(anyhow!("couldn't start sign-in at {url} (HTTP {})", r.status())),
-        Err(e) => return Err(anyhow!("couldn't reach {url}: {e}")),
-    };
-    let s = |k: &str| start.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string();
-    let (device_code, user_code) = (s("device_code"), s("user_code"));
-    let link = format!("{web}{}", s("verification_path"));
-    let interval = start.get("interval").and_then(|v| v.as_u64()).unwrap_or(2).max(1);
-    let expires = start.get("expires_in").and_then(|v| v.as_u64()).unwrap_or(600);
-
-    let opened = open_browser(&link);
+    let opened = open_browser(link);
     println!();
     println!("  {}", if opened { "Opened your browser to sign in." } else { "Open this link to sign in:" });
     println!("  \x1b[4m{link}\x1b[0m");
@@ -7822,7 +7892,7 @@ async fn browser_login(cfg: &mut Config, tenant: &str, url: Option<String>, web_
     println!();
 
     const SPIN: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(expires);
+    let deadline = std::time::Instant::now() + login.expires_in;
     let mut tick = 0usize;
     let mut next_poll = std::time::Instant::now();
     let creds = loop {
@@ -7843,59 +7913,21 @@ async fn browser_login(cfg: &mut Config, tenant: &str, url: Option<String>, web_
         if std::time::Instant::now() < next_poll {
             continue;
         }
-        next_poll = std::time::Instant::now() + std::time::Duration::from_secs(interval);
-        let resp = http
-            .post(format!("{api}/cli/auth/device/token/"))
-            .json(&serde_json::json!({ "device_code": device_code }))
-            .send()
-            .await;
-        let Ok(resp) = resp else { continue }; // transient network error: keep waiting
-        let ok = resp.status().is_success();
-        let body: serde_json::Value = resp.json().await.unwrap_or_default();
-        if ok {
-            break body;
-        }
-        match body.get("error").and_then(|e| e.as_str()).unwrap_or("") {
-            "authorization_pending" | "" => {}
-            "access_denied" => {
+        next_poll = std::time::Instant::now() + login.interval;
+        match login.poll().await {
+            Ok(auth::Poll::Authorized(creds)) => break creds,
+            Ok(auth::Poll::Pending) => {}
+            Err(e) => {
                 print!("\r\x1b[2K");
-                return Err(anyhow!("sign-in was denied in the browser"));
-            }
-            "expired_token" => {
-                print!("\r\x1b[2K");
-                return Err(anyhow!("sign-in expired — run `strobes login` again"));
-            }
-            other => {
-                print!("\r\x1b[2K");
-                return Err(anyhow!("sign-in failed: {other}"));
+                return Err(e);
             }
         }
     };
     print!("\r\x1b[2K");
 
-    let g = |k: &str| creds.get(k).and_then(|v| v.as_str()).map(String::from);
-    let api_base = g("api_base_url").unwrap_or_else(|| api.trim_end_matches("/v1").to_string());
-    let had_default = cfg.has_default();
-    {
-        let p = cfg.profile_mut(tenant);
-        let same_org = p.org_id == g("organization_id").unwrap_or_default();
-        p.base_url = api_base.trim_end_matches('/').to_string();
-        // The API root ends in /api, so requests go to <root>/v1/…
-        p.deployment = if p.base_url.ends_with("/api") { "direct".into() } else { String::new() };
-        p.org_id = g("organization_id").unwrap_or_default();
-        p.master_key = g("master_key").unwrap_or_default();
-        p.workspace_id = g("workspace_id");
-        if !same_org {
-            p.thread_id = None;
-        }
-        p.login_url = Some(url.clone());
-        p.email = g("email");
-    }
-    if !had_default {
-        cfg.current_profile = tenant.to_string();
-    }
-    cfg.save()?;
+    cfg.change(|c| auth::apply(c, tenant, &login, &creds))??;
 
+    let g = |k: &str| creds.get(k).and_then(|v| v.as_str()).map(String::from);
     let who = g("email").map(|e| format!(" as {e}")).unwrap_or_default();
     let ws = g("workspace_name").map(|w| format!(" · workspace {w}")).unwrap_or_default();
     println!("  \x1b[32m✔\x1b[0m Signed in{who}{ws}");
@@ -8095,15 +8127,16 @@ async fn cmd_api(p: &config::Profile, path: &str, method: &str, data: Option<Str
 
 /// `strobes logout`: drop this tenant's key (and its chat/workspace binding).
 fn cmd_logout(cfg: &mut Config, tenant: &str) -> Result<()> {
-    let p = cfg.profile_mut(tenant);
-    if p.master_key.is_empty() {
+    let was_in = cfg.change(|c| {
+        let p = c.profile_mut(tenant);
+        p.thread_id = None;
+        p.email = None;
+        !std::mem::take(&mut p.master_key).is_empty()
+    })?;
+    if !was_in {
         println!("Not signed in.");
         return Ok(());
     }
-    p.master_key.clear();
-    p.thread_id = None;
-    p.email = None;
-    cfg.save()?;
     println!("Signed out of '{tenant}'. Run `strobes login` to sign in again.");
     Ok(())
 }
@@ -8148,26 +8181,26 @@ async fn cmd_login(
     };
 
     {
-        let p = cfg.profile_mut(&pname);
-        p.base_url = base_url.trim().trim_end_matches('/').to_string();
-        p.org_id = org_id.trim().to_string();
-        p.master_key = master_key.trim().to_string();
-        p.deployment = deployment.trim().to_string();
-        // Advanced/optional — flag-only, never prompted interactively, and
-        // left untouched when not passed (unlike the core three fields).
-        if let Some(v) = analyzer_registry_url {
-            p.analyzer_registry_url = Some(v.trim().to_string());
-        }
+        cfg.change(|c| {
+            let p = c.profile_mut(&pname);
+            p.base_url = base_url.trim().trim_end_matches('/').to_string();
+            p.org_id = org_id.trim().to_string();
+            p.master_key = master_key.trim().to_string();
+            p.deployment = deployment.trim().to_string();
+            // Advanced/optional — flag-only, never prompted interactively, and
+            // left untouched when not passed (unlike the core three fields).
+            if let Some(v) = analyzer_registry_url {
+                p.analyzer_registry_url = Some(v.trim().to_string());
+            }
+        })?;
     }
-    cfg.save()?;
     let path = config::config_dir().join("config.json");
     println!("\n✔ saved tenant '{pname}' → {}", path.display());
 
     let saved = cfg.profile_mut(&pname).clone();
     // The first tenant with usable credentials becomes the default.
     if saved.is_complete() && !had_default {
-        cfg.current_profile = pname.clone();
-        cfg.save()?;
+        cfg.change(|c| c.current_profile = pname.clone())?;
         println!("★ '{pname}' is now the default tenant.");
     } else if saved.is_complete() && cfg.current_profile != pname {
         println!(
@@ -8358,7 +8391,7 @@ fn answer_pending(handle: &pulse::PulseHandle, id: &str, data: serde_json::Value
     if let Some(approval) = id.strip_prefix("approval:") {
         let d = data.get("decision").and_then(|v| v.as_str()).unwrap_or("rejected");
         if d == "always" {
-            pulse::ASK_APPROVALS.store(false, std::sync::atomic::Ordering::Relaxed);
+            pulse::set_asks(pulse::Asks::NeverNow);
             app.notice("approving automatically for the rest of this session (/permissions to change)");
         }
         handle.respond_approval(approval, d != "rejected");
@@ -8385,11 +8418,17 @@ fn run_builtin(cmd: &str, app: &mut App, handle: &mut pulse::PulseHandle, defer:
         "files" => *defer = Some(Defer::Files),
         "jobs" => *defer = Some(Defer::Jobs),
         "permissions" => {
-            let ask = !pulse::ASK_APPROVALS.load(std::sync::atomic::Ordering::Relaxed);
-            pulse::ASK_APPROVALS.store(ask, std::sync::atomic::Ordering::Relaxed);
-            let mut c = Config::load();
-            c.approvals = if ask { "ask".into() } else { String::new() };
-            let _ = c.save();
+            let ask = !pulse::asks_now();
+            let saved = Config::update(|c| c.approvals = if ask { "ask".into() } else { String::new() });
+            pulse::set_asks(match (&saved, ask) {
+                (Ok(()), _) => pulse::Asks::Saved,
+                (Err(_), true) => pulse::Asks::AlwaysNow,
+                (Err(_), false) => pulse::Asks::NeverNow,
+            });
+            if let Err(e) = saved {
+                app.notice(&format!("permissions: {} for this session only — {e:#}", if ask { "ask" } else { "approve automatically" }));
+                return;
+            }
             app.notice(if ask {
                 "permissions: ask — you'll confirm each action that needs approval (saved)"
             } else {
@@ -8494,6 +8533,8 @@ enum Defer {
     SwitchThread(String),
     BindWorkspace(String),
     Models,
+    /// One on this computer, by the name it is offered under.
+    LocalModel(String),
     /// `!cmd` — run a shell command locally, outside the agent.
     Bash(String),
     /// /jobs overlay.
@@ -8516,6 +8557,8 @@ enum DeferResult {
     /// A `!cmd` finished: (call id, output, success).
     Bash(String, String, bool),
     Notice(String),
+    /// Another model for this chat: its id and name.
+    Model(i64, String),
     Error(String),
 }
 
@@ -8538,7 +8581,8 @@ fn parse_dragged_paths(input: &str) -> Option<Vec<std::path::PathBuf>> {
     let mut chars = trimmed.chars().peekable();
     while let Some(c) = chars.next() {
         match c {
-            '\\' if !sq => {
+            // On Windows it is what paths are made of, and never quotes.
+            '\\' if !sq && !cfg!(windows) => {
                 if let Some(n) = chars.next() {
                     cur.push(n);
                 }
@@ -8600,7 +8644,7 @@ async fn load_thread_data(
     app: &mut App,
 ) {
     let (events_res, threads_res, run_res, credits_res) = tokio::join!(
-        client.get_thread_events(thread_id, 0, 2000),
+        client.get_all_thread_events(thread_id),
         client.list_threads(ws_scope),
         client.get_thread_history(thread_id, 1),
         client.get_credits(None, Some(thread_id)),
@@ -8611,7 +8655,11 @@ async fn load_thread_data(
     match events_res {
         Ok(events) if !events.is_empty() => {
             mark_specialist_chat(threads_res.as_ref().ok(), thread_id, &events);
-            app.seed_history_events(events)
+            let question = pulse::open_question(&events);
+            app.seed_history_events(events);
+            if let Some(q) = question {
+                app.on_app_event(q);
+            }
         }
         _ => {
             if let Ok(hist) = client.get_thread_history(thread_id, 100).await {
@@ -8653,14 +8701,18 @@ pub async fn run_chat(
         tokio::spawn(async move {
             if let Ok(c) = api::ApiClient::new(p) {
                 let _ = c.load_models().await;
+                local_models::offer(&c).await;
             }
         });
     }
 
+    // The chat may be on a model of this computer already.
+    local_models::serve(&profile);
+
     let mut profile = profile;
     let client = api::ApiClient::new(profile.clone())?;
     let mut app = App::new(thread_id.clone(), profile.base_url.clone(), tenant.to_string(), profile.org_id.clone());
-    pulse::ASK_APPROVALS.store(Config::load().approvals == "ask", std::sync::atomic::Ordering::Relaxed);
+    pulse::set_asks(pulse::Asks::Saved);
     app.has_workspace = profile.workspace_id.is_some();
     if let Some(m) = model {
         app.set_model(Some(m));
@@ -8687,7 +8739,7 @@ pub async fn run_chat(
         picker::with_loader(terminal, "Loading chat", async {
             tokio::join!(
                 pulse::connect(&profile, &thread_id, tx, model, reasoning.clone()),
-                client.get_thread_events(&thread_id, 0, 2000),
+                client.get_all_thread_events(&thread_id),
                 client.list_threads(ws_scope.as_deref()),
                 client.list_slash_commands(),
                 client.get_thread_history(&thread_id, 1),
@@ -8712,7 +8764,11 @@ pub async fn run_chat(
     match events_res {
         Ok(events) if !events.is_empty() => {
             mark_specialist_chat(threads_res.as_ref().ok(), &thread_id, &events);
-            app.seed_history_events(events)
+            let question = pulse::open_question(&events);
+            app.seed_history_events(events);
+            if let Some(q) = question {
+                app.on_app_event(q);
+            }
         }
         _ => {
             if let Ok(hist) = client.get_thread_history(&thread_id, 100).await {
@@ -8853,6 +8909,10 @@ pub async fn run_chat(
                                         Some((app::OverlayKind::History, text)) => {
                                             app.close_overlay();
                                             app.set_input(&text);
+                                        }
+                                        Some((app::OverlayKind::Models, id)) if id.starts_with('-') => {
+                                            app.close_overlay();
+                                            defer = api::find_model(&id).map(|(_, name)| Defer::LocalModel(name));
                                         }
                                         Some((app::OverlayKind::Models, id)) => {
                                             let model_id = match id.parse::<i64>().ok() {
@@ -9117,6 +9177,7 @@ pub async fn run_chat(
                                     } else if let Some(q) = model_arg {
                                         app.input_clear();
                                         match api::find_model(&q) {
+                                            Some((id, name)) if id < 0 => defer = Some(Defer::LocalModel(name)),
                                             Some((id, name)) => {
                                                 let m = if id == 0 { None } else { Some(id) };
                                                 handle.set_model(m);
@@ -9266,6 +9327,11 @@ pub async fn run_chat(
                 match maybe_defer {
                     Some(DeferResult::OpenOverlay(kind, title, items)) => app.open_overlay(kind, title, items),
                     Some(DeferResult::Notice(s)) => app.notice(&s),
+                    Some(DeferResult::Model(id, name)) => {
+                        handle.set_model(Some(id));
+                        app.set_model(Some(id));
+                        app.notice(&format!("model → {name}"));
+                    }
                     Some(DeferResult::Bash(id, out, ok)) => app.bash_done(&id, out, ok),
                     Some(DeferResult::Then(d)) => defer = Some(d),
                     Some(DeferResult::Error(e)) => app.on_app_event(pulse::AppEvent::Error(e)),
@@ -9286,7 +9352,7 @@ pub async fn run_chat(
         needs_draw |= redraw;
 
         if quit {
-            jobs::kill_all();
+            jobs::end_chat();
             break Ok(());
         }
 
@@ -9425,6 +9491,16 @@ pub async fn run_chat(
                     })
                     .collect();
                 app.open_overlay(app::OverlayKind::Models, "Select AI model  (^P toggle)".into(), items);
+            }
+            Some(Defer::LocalModel(name)) => {
+                let (dtx, p) = (defer_tx.clone(), profile.clone());
+                app.set_busy("getting the model ready…");
+                tokio::spawn(async move {
+                    let _ = dtx.send(match local_models::pick_offered(&p, &name).await {
+                        Ok(id) => DeferResult::Model(id, name),
+                        Err(e) => DeferResult::Error(format!("{e:#}")),
+                    });
+                });
             }
             Some(Defer::Jobs) => app.open_jobs(),
             Some(Defer::Cmd(name, args)) => {
@@ -9574,19 +9650,24 @@ pub async fn run_chat(
                     input["_workspace_id"] = serde_json::json!(ws);
                 }
                 let ctx = jobs::RunCtx {
+                    thread_id: String::new(),
+                    turn: 0,
                     call_id: id.clone(),
                     label: cmd.lines().next().unwrap_or("").to_string(),
                     sink: pulse::job_sink(app_tx.clone()),
+                    plain: false,
+                    timeout: None,
                 };
                 tokio::spawn(async move {
                     // Same workspace mirror sync as the agent's own commands.
+                    let mut notes: Vec<String> = Vec::new();
                     let sandbox = local::sandbox_dir_for(input.get("_thread_id").and_then(|v| v.as_str()));
                     if let Some(ws) = ws.as_deref() {
-                        wsync::before(ws, &sandbox).await;
+                        notes.extend(wsync::before(ws, &sandbox, input["command"].as_str().unwrap_or(""), "!").await);
                     }
                     let r = local::run_tool_ctx("execute_command", &input, Some(ctx)).await;
                     if let Some(ws) = ws.as_deref() {
-                        wsync::after(ws, &sandbox).await;
+                        notes.extend(wsync::after(ws, &sandbox, "!").await);
                     }
                     let ok = r.error.is_none() && matches!(r.exit_code, Some(0) | None);
                     let mut out = r.output;
@@ -9594,6 +9675,9 @@ pub async fn run_chat(
                         out = if out.trim().is_empty() { e } else { format!("{out}\n{e}") };
                     } else if let Some(code) = r.exit_code.filter(|c| *c != 0) {
                         out.push_str(&format!("\n(exit {code})"));
+                    }
+                    for note in notes {
+                        out.push_str(&format!("\n{note}"));
                     }
                     dtx.send(DeferResult::Bash(id, out, ok)).ok();
                 });
@@ -9683,9 +9767,7 @@ pub async fn run_chat(
                             app.has_workspace = true;
                             app.set_workspace_name(name.clone());
                             {
-                                let mut c = Config::load();
-                                c.record_workspace_open(&new_id);
-                                let _ = c.save();
+                                let _ = Config::update(|c| c.record_workspace_open(&new_id));
                             }
                             spawn_workspace_sync(profile.clone(), new_id.clone(), app_tx.clone());
                             app.notice(&format!("✔ created workspace {name} — opening setup chat…"));
@@ -9728,9 +9810,7 @@ pub async fn run_chat(
                 app.has_workspace = true;
                 // Count this open locally for "recent" ranking next time.
                 {
-                    let mut c = Config::load();
-                    c.record_workspace_open(&id);
-                    let _ = c.save();
+                    let _ = Config::update(|c| c.record_workspace_open(&id));
                 }
                 if let Ok(wss) = client.list_workspaces().await {
                     if let Some(w) = wss.iter().find(|w| w.id == id) {
@@ -9777,11 +9857,11 @@ pub async fn run_chat(
                             load_thread_data(&client, &new_thread, profile.workspace_id.as_deref(), &mut app).await;
                             // Remember it so `strobes -c` reopens this chat.
                             {
-                                let mut c = Config::load();
-                                let p = c.profile_mut(tenant);
-                                p.thread_id = Some(new_thread.clone());
-                                p.workspace_id = profile.workspace_id.clone();
-                                let _ = c.save();
+                                let _ = Config::update(|c| {
+                                    let p = c.profile_mut(tenant);
+                                    p.thread_id = Some(new_thread.clone());
+                                    p.workspace_id = profile.workspace_id.clone();
+                                });
                             }
                         }
                         Err(e) => app.on_app_event(pulse::AppEvent::Error(format!("switch failed: {e}"))),
@@ -10263,6 +10343,56 @@ async fn fetch_workspaces_overlay(profile: &config::Profile) -> DeferResult {
     }
 }
 
+/// Has the workspace set up, which is what a workflow in a new one waits for.
+async fn set_up_workspace(profile: &config::Profile, client: &api::ApiClient, ws: &str, thread: &str, message: Option<String>) -> Result<()> {
+    println!("setting up the workspace first…");
+    let here = config::Profile { workspace_id: Some(ws.to_string()), ..profile.clone() };
+    let _ = sync_workspace_sandbox(&here, ws).await;
+    let (tx, mut rx) = mpsc::unbounded_channel::<pulse::AppEvent>();
+    let handle = pulse::connect(&here, thread, tx, None, None).await?;
+    if let Some(m) = &message {
+        handle.send_user_message(m);
+    }
+    let stuck = |why: &str| anyhow!("{why} The workflow waits for it. Go on with it: strobes chat --thread {thread} -w {ws}");
+    // Asked before this looked: it isn't said again.
+    if message.is_none() {
+        let events = client.get_all_thread_events(thread).await.unwrap_or_default();
+        if let Some(pulse::AppEvent::Interrupt { title, .. }) = pulse::open_question(&events) {
+            return Err(stuck(&format!("The setup asks: {title}.")));
+        }
+    }
+    let mut poll = tokio::time::interval(std::time::Duration::from_secs(3));
+    let mut is_over = false;
+    loop {
+        tokio::select! {
+            event = rx.recv() => match event {
+                Some(pulse::AppEvent::Stream(item)) if item.kind == "tool_start" && !item.local => {
+                    let detail = item.detail.as_deref().unwrap_or("").lines().next().unwrap_or("").to_string();
+                    println!("  {} {}", app::tool_label(item.tool_name.as_deref().unwrap_or("?")), trunc(&detail, 100));
+                }
+                Some(pulse::AppEvent::Interrupt { title, .. }) => return Err(stuck(&format!("The setup asks: {title}."))),
+                Some(pulse::AppEvent::RunFinished(_)) => is_over = true,
+                Some(_) => {}
+                None => return Err(stuck("The connection to the setup was lost.")),
+            },
+            _ = poll.tick() => {
+                let Ok(state) = client.workspace_workflow(ws).await else { continue };
+                if state.is_none_or(|w| w.status != "pending") {
+                    println!("✔ the workspace is set up");
+                    return Ok(());
+                }
+                // Looked at once more after it ended: the server starts the workflow last.
+                if std::mem::replace(&mut is_over, false) {
+                    tokio::time::sleep(std::time::Duration::from_secs(6)).await;
+                    if client.workspace_workflow(ws).await?.is_some_and(|w| w.status == "pending") {
+                        return Err(stuck("The setup ended before it was finished."));
+                    }
+                }
+            }
+        }
+    }
+}
+
 async fn cmd_workflow(profile: config::Profile, sub: WorkflowCmd, tenant: &str) -> Result<()> {
     require_complete(&profile)?;
     let client = api::ApiClient::new(profile.clone())?;
@@ -10429,19 +10559,25 @@ async fn cmd_workflow(profile: config::Profile, sub: WorkflowCmd, tenant: &str) 
                 .collect::<serde_json::Map<_, _>>()
                 .into();
 
-            let wf = client.attach_workflow_template(&ws, &slug, &variables).await?;
+            let started = local_work::start(&client, &ws, &slug, &variables).await?;
             println!("✔ attached '{slug}' to workspace {}…", &ws[..8.min(ws.len())]);
-            println!("  workflow {} [{}]", wf.workflow_id, wf.status);
+            println!("  workflow {} [{}]", started["workflowId"].as_str().unwrap_or("?"), started["status"].as_str().unwrap_or("?"));
+            if let Some(thread) = started["setupThreadId"].as_str() {
+                let template_name = templates.iter().find(|t| t.slug == slug).map_or(slug.as_str(), |t| t.name.as_str());
+                let is_going = matches!(started["setupStatus"].as_str(), Some("queued" | "running" | "interrupted"));
+                let message = (!is_going).then(|| local_work::setup_message(template_name, &started, &variables));
+                set_up_workspace(&profile, &client, &ws, thread, message).await?;
+            }
 
-            // Execution runs entirely in the cloud; open the live streaming TUI
-            // unless the caller opted out (e.g. CI).
-            if !no_watch {
+            // Its agents run their commands here, so something here has to stay open:
+            // this view, or the desktop app.
+            if no_watch {
+                println!("  It runs on this computer. Keep the desktop app open, or run: strobes workflow watch -w {ws}");
+            } else {
                 let mut terminal = ratatui::init();
                 enable_mouse();
                 let r = remote_wf_tui::run(&mut terminal, &client, ws, profile.clone(), tenant.to_string()).await;
-                disable_mouse();
-                ratatui::restore();
-                r?;
+                settle_after_chat(&mut terminal, &mut Config::load(), tenant, None, r).await?;
             }
         }
 
@@ -10560,9 +10696,7 @@ async fn cmd_workflow(profile: config::Profile, sub: WorkflowCmd, tenant: &str) 
             let mut terminal = ratatui::init();
             enable_mouse();
             let r = remote_wf_tui::run(&mut terminal, &client, ws, profile.clone(), tenant.to_string()).await;
-            disable_mouse();
-            ratatui::restore();
-            r?;
+            settle_after_chat(&mut terminal, &mut Config::load(), tenant, None, r).await?;
         }
     }
     Ok(())
@@ -10637,6 +10771,20 @@ mod tests {
     }
 
     #[test]
+    fn the_model_is_found_however_it_is_given() {
+        let at = |line: &str| {
+            let args: Vec<String> = line.split(' ').map(String::from).collect();
+            option_at(&args, "-m", &["--model"]).map(|(i, from)| args[i][from..].to_string())
+        };
+        for line in ["strobes -m gemma4 hi", "strobes send hi -mgemma4", "strobes -m=gemma4", "strobes --model gemma4", "strobes --model=gemma4"] {
+            assert_eq!(at(line).as_deref(), Some("gemma4"), "{line}");
+        }
+        for line in ["strobes hi", "strobes -m", "strobes -- say -m x", "strobes --max-mb 5", "strobes --models"] {
+            assert_eq!(at(line), None, "{line}");
+        }
+    }
+
+    #[test]
     fn parse_dragged_paths_accepts_a_directory() {
         let root = std::env::temp_dir().join(format!("strobes-drag-dir-{}", uuid::Uuid::new_v4().simple()));
         std::fs::create_dir_all(&root).unwrap();
@@ -10689,6 +10837,31 @@ mod tests {
     }
 
     #[test]
+    fn a_workspace_zip_unpacks_and_stays_in_its_folder() {
+        use std::io::Write;
+        let root = std::env::temp_dir().join(format!("strobes-unzip-{}", uuid::Uuid::new_v4().simple()));
+        let mut buf = std::io::Cursor::new(Vec::new());
+        {
+            let mut zip = zip::ZipWriter::new(&mut buf);
+            let opts = zip::write::SimpleFileOptions::default();
+            for (name, text) in [("docs/scope.md", "scope".repeat(500)), ("a.txt", "a".into()), ("../evil.txt", "evil".into())] {
+                zip.start_file(name, opts).unwrap();
+                zip.write_all(text.as_bytes()).unwrap();
+            }
+            zip.finish().unwrap();
+        }
+        let target = root.join("ws");
+        assert_eq!(extract_zip_bytes(buf.get_ref().clone(), &target).unwrap(), ["docs/scope.md", "a.txt"]);
+        // Unpacked again, it leaves what was changed here.
+        std::fs::write(target.join("a.txt"), "mine").unwrap();
+        assert!(extract_zip_bytes(buf.into_inner(), &target).unwrap().is_empty());
+        assert_eq!(std::fs::read_to_string(target.join("a.txt")).unwrap(), "mine");
+        assert_eq!(std::fs::read_to_string(target.join("docs/scope.md")).unwrap(), "scope".repeat(500));
+        assert!(!root.join("evil.txt").exists());
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
     fn notify_gating_and_payload() {
         // Disabled → nothing.
         assert!(notify_done_bytes(10, true, 4).is_none());
@@ -10721,16 +10894,21 @@ mod tests {
 
     #[tokio::test]
     async fn local_execute_internal_and_display() {
+        // Running a request notes it in the config folder: not the person's own.
+        // No other test in this binary reads the variable.
+        std::env::set_var("STROBES_AI_HOME", std::env::temp_dir().join("strobes-cli-tests"));
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
+        let agent_call = format!("ag-{}", uuid::Uuid::new_v4());
+        let ag = agent_call.clone();
         let server = tokio::spawn(async move {
             let (stream, _) = listener.accept().await.unwrap();
             let mut ws = accept_async(stream).await.unwrap();
             for ev in [
                 serde_json::json!({"type": "tool", "data": {"status": "local_execute", "toolName": "execute_command",
-                    "requestId": "int1", "internal": true, "input": {"command": "echo SETUP"}}}),
+                    "requestId": format!("int-{}", uuid::Uuid::new_v4()), "internal": true, "input": {"command": "echo SETUP"}}}),
                 serde_json::json!({"type": "tool", "data": {"status": "local_execute", "toolName": "execute_command",
-                    "requestId": "ag1", "internal": false, "input": {"command": "echo WRAPPED; echo AGENT"},
+                    "requestId": ag, "internal": false, "input": {"command": "echo WRAPPED; echo AGENT"},
                     "display": {"command": "echo AGENT"}}}),
             ] {
                 ws.send(Message::Text(ev.to_string())).await.unwrap();
@@ -10765,7 +10943,7 @@ mod tests {
                 }
             }
         }
-        assert_eq!(starts, vec![("ag1".to_string(), "echo AGENT".to_string())]);
+        assert_eq!(starts, vec![(agent_call, "echo AGENT".to_string())]);
     }
 
     #[tokio::test]
@@ -10779,7 +10957,7 @@ mod tests {
             let ev = serde_json::json!({
                 "type": "tool",
                 "data": {"status": "local_execute", "toolName": "execute_command",
-                         "requestId": "r1", "input": {"command": "echo RUST_ROUNDTRIP_OK"}}
+                         "requestId": format!("r-{}", uuid::Uuid::new_v4()), "input": {"command": "echo RUST_ROUNDTRIP_OK"}}
             });
             ws.send(Message::Text(ev.to_string())).await.unwrap();
             while let Some(Ok(msg)) = ws.next().await {

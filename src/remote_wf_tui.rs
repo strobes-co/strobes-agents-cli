@@ -2,16 +2,18 @@
 //!
 //! The cloud runs the orchestration (phases, tasks, the agent loop); THIS
 //! machine runs the work. The TUI polls status every 2s and opens a pulse
-//! connection to every *running* task thread — each connection both renders the
-//! agent's tokens/tool-calls in the details pane AND services `tool.local_execute`
-//! locally (see pulse::handle_frame), so the task's shell/code/browser commands
-//! run here. A periodic heartbeat tells the server the CLI is present; leaving
-//! pauses the workflow so it waits for a CLI to reattach rather than stalling.
+//! connection to every *running* task thread, which renders the agent's
+//! tokens/tool-calls in the details pane. For the tasks the server gives to this
+//! computer (`local_work::look_in`) it also services `tool.local_execute` (see
+//! pulse::handle_frame), so their shell/code/browser commands run here. Those of
+//! anybody else's workflow, or of another computer's, are only watched. Asking for
+//! them tells the server the CLI is present; leaving pauses the workflow so it
+//! waits for a CLI to reattach rather than stalling.
 //!
 //! Layout: left = phase/task tree  |  right = details + live output for selected item
 //! Keys: ↑↓ navigate · Enter open thread · [p]ause · [r]esume · [s]tart · [d]etach · [q]uit
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use anyhow::Result;
 use crossterm::event::{Event, EventStream, KeyCode, KeyEventKind, KeyModifiers};
@@ -148,6 +150,12 @@ struct App {
     outputs: HashMap<String, String>,
     /// Open pulse connections, keyed by thread id. Dropping a handle stops it.
     streams: HashMap<String, PulseHandle>,
+    /// Tasks whose commands run on this computer.
+    ours: HashSet<String>,
+    /// The workflow that goes on here is this computer's.
+    is_ours: bool,
+    /// Which of the connections run them.
+    serving: HashSet<String>,
     /// Tagged stream events from every live connection funnel through here.
     stream_tx: mpsc::UnboundedSender<(String, pulse::AppEvent)>,
 }
@@ -173,6 +181,9 @@ impl App {
             spinner: 0,
             outputs: HashMap::new(),
             streams: HashMap::new(),
+            ours: HashSet::new(),
+            is_ours: false,
+            serving: HashSet::new(),
             stream_tx,
         }
     }
@@ -197,8 +208,6 @@ impl App {
     /// and drop connections for tasks that are no longer running. Called after
     /// each status poll.
     async fn sync_streams(&mut self) {
-        use std::collections::HashSet;
-
         // Threads that should currently be streaming = running task threads.
         let mut running: HashSet<String> = HashSet::new();
         for row in &self.tree {
@@ -213,11 +222,16 @@ impl App {
         let stale: Vec<String> = self
             .streams
             .keys()
-            .filter(|tid| !running.contains(*tid))
+            // One that was watched before this computer was given it connects anew.
+            .filter(|tid| !running.contains(*tid) || (self.ours.contains(*tid) && !self.serving.contains(*tid)))
             .cloned()
             .collect();
         for tid in stale {
             self.streams.remove(&tid); // Drop stops the pulse supervisor.
+            if self.serving.remove(&tid) {
+                // Its run is over: nobody waits for what it had going.
+                crate::jobs::kill_waiting(&tid);
+            }
         }
 
         // Open new connections for newly-running threads.
@@ -236,8 +250,13 @@ impl App {
                     }
                 }
             });
-            match pulse::connect(&self.profile, &tid, tx, None, None).await {
+            let is_ours = self.ours.contains(&tid);
+            let opts = pulse::ConnectOptions { observe: !is_ours, raw: None };
+            match pulse::connect_with(&self.profile, &tid, tx, None, None, opts).await {
                 Ok(handle) => {
+                    if is_ours {
+                        self.serving.insert(tid.clone());
+                    }
                     self.streams.insert(tid.clone(), handle);
                     self.outputs.entry(tid).or_default();
                 }
@@ -553,10 +572,24 @@ fn fmt_time(s: &str) -> String {
 }
 
 fn trunc_str(s: &str, max: usize) -> String {
-    if s.len() <= max { s.to_string() } else { format!("{}…", &s[..max.saturating_sub(1)]) }
+    // By characters: a cut inside one would end the program.
+    if s.chars().count() <= max { s.to_string() } else { format!("{}…", s.chars().take(max.saturating_sub(1)).collect::<String>()) }
 }
 
 // ── Polling ───────────────────────────────────────────────────────────────────
+
+/// Says that this computer is there, and learns which tasks are for it.
+async fn report(client: &ApiClient, app: &mut App) {
+    match crate::local_work::look_in(client, &app.workspace_id, false).await {
+        Ok(found) => {
+            app.ours = found["threads"].as_array().into_iter().flatten().filter_map(|t| Some(t["thread_id"].as_str()?.to_string())).collect();
+            app.is_ours = found["workflows"].as_u64().unwrap_or(0) > 0;
+        }
+        // Without this the server can't say whose they are: only watched then.
+        Err(e) if crate::local_work::is_old_server(&e) => app.ours.clear(),
+        Err(_) => {}
+    }
+}
 
 async fn refresh(client: &ApiClient, workspace_id: &str, app: &mut App) {
     match client.workspace_workflow(workspace_id).await {
@@ -589,6 +622,8 @@ pub async fn run(
     profile: Profile,
     tenant: String,
 ) -> Result<()> {
+    // Its tasks run commands here too, so the wish to be asked counts here as well.
+    pulse::set_asks(pulse::Asks::Saved);
     // Live task-output events from every per-thread pulse connection arrive here,
     // tagged with their thread id.
     let (stream_tx, mut stream_rx) = mpsc::unbounded_channel::<(String, pulse::AppEvent)>();
@@ -596,6 +631,8 @@ pub async fn run(
 
     // Initial load before the event loop, then open live streams for anything
     // already running.
+    let here = pulse::RunsHere::mark(&crate::local_work::mark_of(&workspace_id));
+    report(client, &mut app).await;
     refresh(client, &workspace_id, &mut app).await;
     app.sync_streams().await;
 
@@ -606,8 +643,8 @@ pub async fn run(
     // Presence heartbeat: this CLI is the execution surface for a CLI-local
     // workflow, so it must tell the server it is still here. If these stop,
     // the server pauses the workflow (nothing left to service local tools).
-    let mut hb_ticker = tokio::time::interval(std::time::Duration::from_secs(10));
-    let _ = client.heartbeat_workflow(&workspace_id).await;
+    let mut hb_ticker = tokio::time::interval(std::time::Duration::from_secs(4));
+    hb_ticker.tick().await;
 
     loop {
         terminal.draw(|f| app.draw(f))?;
@@ -641,7 +678,12 @@ pub async fn run(
                     KeyCode::Down => app.move_cursor(false),
                     KeyCode::Enter => {
                         if let Some(tid) = app.selected_thread_id() {
+                            crate::jobs::keep_others(true);
                             let _ = crate::run_chat(terminal, &tenant, profile.clone(), tid, None, None, None, false).await;
+                            crate::jobs::keep_others(false);
+                            if crate::leaves_after_chat() {
+                                break;
+                            }
                             terminal.clear()?;
                         }
                     }
@@ -675,10 +717,26 @@ pub async fn run(
             }
             maybe_stream = stream_rx.recv() => {
                 if let Some((tid, ev)) = maybe_stream {
-                    if let pulse::AppEvent::Stream(item) = ev {
-                        if let Some(text) = format_stream_item(&item) {
-                            app.push_output(tid, &text);
+                    match ev {
+                        pulse::AppEvent::Stream(item) => {
+                            if let Some(text) = format_stream_item(&item) {
+                                app.push_output(tid, &text);
+                            }
                         }
+                        // It waits for the user, and says so nowhere else on this screen.
+                        pulse::AppEvent::ApprovalRequest { preview, .. } => {
+                            app.push_output(tid, &format!("needs your approval: {preview}"));
+                            app.feedback = Some(format!("a task needs your approval: {preview} — approve it in the desktop app or the web app"));
+                        }
+                        pulse::AppEvent::Interrupt { title, .. } => {
+                            app.push_output(tid, &format!("asks: {title}"));
+                            app.feedback = Some(format!("an agent has a question: {title} — open its task with Enter to answer"));
+                        }
+                        pulse::AppEvent::Error(e) => {
+                            app.push_output(tid, &format!("error: {e}"));
+                            app.error = Some(e);
+                        }
+                        _ => {}
                     }
                 }
             }
@@ -687,7 +745,7 @@ pub async fn run(
                 app.sync_streams().await;
             }
             _ = hb_ticker.tick() => {
-                let _ = client.heartbeat_workflow(&workspace_id).await;
+                report(client, &mut app).await;
             }
             _ = draw_ticker.tick() => {
                 app.spinner = app.spinner.wrapping_add(1);
@@ -700,14 +758,26 @@ pub async fn run(
     // on the way out (best-effort) so it waits for a CLI to reattach rather
     // than stalling on tool calls that never get answered. A detached workflow
     // (state cleared) needs no pause.
-    let still_running = app
-        .state
-        .as_ref()
-        .map(|s| matches!(s.status.as_str(), "running" | "pending"))
-        .unwrap_or(false);
-    if still_running {
-        let _ = client.pause_workflow_on_exit(&workspace_id).await;
+    drop(here);
+    // The desktop app, or another view of it, goes on with it.
+    let is_served = [&workspace_id, &profile.org_id].into_iter().any(|id| pulse::runs_beside(&crate::local_work::mark_of(id)));
+    if app.is_ours && !is_served {
+        let _ = crate::local_work::look_in(client, &workspace_id, true).await;
     }
+    // Its commands have nobody left to report to, and must not outlive this.
+    crate::jobs::end_chat();
 
     Ok(())
+}
+
+#[cfg(test)]
+mod title_tests {
+    #[test]
+    fn long_titles_in_any_language_are_cut() {
+        for n in 1..12 {
+            assert!(super::trunc_str("Prüfung — 日本語 é", n).chars().count() <= n.max(1));
+        }
+        assert_eq!(super::trunc_str("short", 5), "short");
+        assert_eq!(super::trunc_str("é—日x", 3), "é—…");
+    }
 }

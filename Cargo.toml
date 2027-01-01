@@ -5,6 +5,11 @@ edition = "2021"
 description = "Strobes Agents AI — a Ratatui terminal client for remote Strobes workspaces"
 license = "Proprietary"
 
+# Everything the terminal client and the desktop app (desktop/) share.
+[lib]
+name = "strobes_core"
+path = "src/lib.rs"
+
 [[bin]]
 name = "strobes"
 path = "src/main.rs"
@@ -24,7 +29,7 @@ url = "2"
 dirs = "5"
 uuid = { version = "1", features = ["v4"] }
 pulldown-cmark = { version = "0.12", default-features = false }
-zip = { version = "2", default-features = false, features = ["deflate"] }
+zip = { version = "9", default-features = false, features = ["deflate"] }
 chromiumoxide = { version = "0.7", default-features = false, features = ["tokio-runtime"] }
 base64 = "0.22"
 serde_yaml = "0.9"
@@ -33,9 +38,14 @@ flate2 = "1.1.9"
 tar = "0.4.46"
 sha2 = "0.11.0"
 libc = "0.2.189"
+sysinfo = { version = "0.33", default-features = false, features = ["system"] }
 aws-sdk-ecr = "1"
 aws-config = "1"
 aws-credential-types = "1"
 
 [profile.release]
 opt-level = 2
+
+# A command and all it started, to end them together (jobs.rs).
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects"] }

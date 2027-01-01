@@ -13,7 +13,6 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("memory", "Workspace memory: /memory [search <q> · add <text> · rm <id>] (or start a message with #)"),
     ("skills", "Skills: list · show <slug> · push <dir> · enable|disable <slug>"),
     ("creds", "Give the agent a credential without pasting it: /creds <NAME> KEY=VALUE… · /creds aws|github|jira <id>"),
-    ("background", "Run a prompt in the cloud on this chat and keep going: /background <prompt>"),
     ("runs", "Agent runs: /runs [all] · cancel <id>"),
     ("schedule", "Recurring runs: /schedule · add <daily|weekly|…> <HH:MM> <prompt> · pause|resume|run|rm <id>"),
     ("report", "Workspace reports: /report · new [csv|threat|cve] · get <name>"),
@@ -68,7 +67,6 @@ pub async fn run(name: &str, args: &str, ctx: &Ctx) -> Result<Outcome, String> {
         "agent" => agent(args, ctx).await,
         "memory" => text(memory(sub, rest, ctx).await),
         "creds" => text(creds(sub, rest, ctx).await),
-        "background" => text(background(args, ctx).await),
         "runs" => text(runs(sub, rest, ctx).await),
         "schedule" => text(schedule(sub, rest, ctx).await),
         "report" => text(report(sub, rest, ctx).await),
@@ -570,21 +568,6 @@ async fn creds(sub: &str, rest: &str, ctx: &Ctx) -> Result<String, String> {
             Ok(format!("the agent can use {} in this chat (values aren't shown or saved in history)", keys.join(", ")))
         }
     }
-}
-
-async fn background(args: &str, ctx: &Ctx) -> Result<String, String> {
-    if args.is_empty() {
-        return Err("usage: /background <prompt> — runs in the cloud; check it with /runs".into());
-    }
-    let mut body = json!({"text": args});
-    if let Some(m) = ctx.model {
-        body["llm_model"] = json!(m);
-    }
-    let v = client(ctx)?
-        .cli_json("POST", &format!("/cli/threads/{}/background/", ctx.thread_id), Some(body))
-        .await
-        .map_err(e)?;
-    Ok(format!("running in the cloud (run {}) — you can close the terminal; /runs shows it", s(&v, "run_id")))
 }
 
 async fn runs(sub: &str, rest: &str, ctx: &Ctx) -> Result<String, String> {

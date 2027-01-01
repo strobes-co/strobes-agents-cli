@@ -511,7 +511,7 @@ fn cft_binary_rel(platform: &str) -> PathBuf {
 
 /// First Chrome/Chromium found: `STROBES_AI_CHROME`, our cached install, common
 /// system locations, then `PATH`.
-fn find_chrome() -> Option<PathBuf> {
+pub fn find_chrome() -> Option<PathBuf> {
     if let Ok(p) = std::env::var("STROBES_AI_CHROME") {
         let p = PathBuf::from(p);
         if p.exists() {

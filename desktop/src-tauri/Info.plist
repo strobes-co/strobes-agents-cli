@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Agents test hosts on your network when you give them one as a target.</string>
+	<key>NSDesktopFolderUsageDescription</key>
+	<string>Agents read and change code you keep on the Desktop when a task needs it.</string>
+	<key>NSDocumentsFolderUsageDescription</key>
+	<string>Agents read and change code you keep in Documents when a task needs it.</string>
+	<key>NSDownloadsFolderUsageDescription</key>
+	<string>Agents read files you keep in Downloads when a task needs them.</string>
+	<key>NSRemovableVolumesUsageDescription</key>
+	<string>Agents read files on this drive when a task needs them.</string>
+	<key>NSNetworkVolumesUsageDescription</key>
+	<string>Agents read files on this network drive when a task needs them.</string>
+</dict>
+</plist>

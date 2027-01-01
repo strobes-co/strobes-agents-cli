@@ -190,7 +190,8 @@ fn collect_files(base: &Path, dir: &Path, out: &mut Vec<String>) {
         if p.is_dir() {
             collect_files(base, &p, out);
         } else if let Ok(rel) = p.strip_prefix(base) {
-            out.push(rel.display().to_string());
+            // As they are written everywhere else, on Windows too.
+            out.push(rel.components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/"));
         }
         if out.len() >= 500 {
             return;
@@ -213,7 +214,8 @@ pub fn client_context() -> Value {
     if !skills.is_empty() {
         ctx["local_skills"] = json!(skills);
     }
-    let tools = crate::mcp::client_tools();
+    let mut tools = crate::own_tools::list();
+    tools.extend(crate::mcp::client_tools());
     if !tools.is_empty() {
         ctx["client_tools"] = json!(tools);
     }
@@ -239,6 +241,11 @@ Notes the Strobes agent reads at the start of every turn in this project.
 ## Notes
 ";
 
+/// The working directory is the whole process's: tests that change it, or run
+/// something in the project folder, take turns.
+#[cfg(test)]
+pub(crate) static CWD: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -262,6 +269,7 @@ mod tests {
 
     #[test]
     fn skills_and_instructions_are_found_in_the_project() {
+        let _cwd = super::CWD.lock().unwrap_or_else(|e| e.into_inner());
         let tmp = std::env::temp_dir().join(format!("strobes-proj-{}", std::process::id()));
         let skill = tmp.join(".strobes/skills/recon");
         std::fs::create_dir_all(&skill).unwrap();
@@ -270,6 +278,7 @@ mod tests {
         std::fs::write(skill.join("scripts/run.py"), "print(1)").unwrap();
         std::fs::write(tmp.join("STROBES.md"), "Only test staging.").unwrap();
         let prev = std::env::current_dir().unwrap();
+        let _env = crate::config::save_permissions_tests::ENV.lock().unwrap_or_else(|e| e.into_inner());
         let home = std::env::var("STROBES_AI_HOME").ok();
         std::env::set_var("STROBES_AI_HOME", tmp.join("cfg"));
         std::env::set_current_dir(&tmp).unwrap();
