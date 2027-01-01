@@ -668,6 +668,16 @@ async fn mcp_add(name: String, entry: Value) -> Res<Vec<mcps::ServerInfo>> {
 }
 
 #[tauri::command]
+fn mcp_form(name: String) -> Res<mcps::Form> {
+    mcps::form(&name)
+}
+
+#[tauri::command]
+async fn mcp_change(name: String, entry: Value) -> Res<Vec<mcps::ServerInfo>> {
+    mcps::change(&name, &entry)
+}
+
+#[tauri::command]
 async fn mcp_add_json(json: String) -> Res<Vec<mcps::ServerInfo>> {
     mcps::add_json(&json)
 }
@@ -949,6 +959,8 @@ pub fn run() {
             mcp_list,
             mcp_add,
             mcp_add_json,
+            mcp_form,
+            mcp_change,
             mcp_remove,
             mcp_enable,
             mcp_restart,

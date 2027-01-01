@@ -120,7 +120,8 @@ info → Run anyway**.
 - **Open in…** — go on with a task in Claude Code, Codex, Gemini CLI, Cursor CLI,
   OpenCode or this terminal client, whichever you have.
 - **Fix with…** — hand a finding to one of them, in the folder with your code.
-- **MCP servers** — add and remove those the agent may use.
+- **MCP servers** — connect a tool from the list, or add any server of your own by its
+  command, address or JSON. It is tried as you add it, and can be changed later.
 - **Updates** — new versions are downloaded in the background and installed when
   you quit. Settings turn that off.
 

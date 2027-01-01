@@ -1,23 +1,14 @@
 /** Tools to connect, each with what it needs, and a check that it works. */
 
-import { Checkmark, Launch } from '@carbon/icons-react';
+import { Add, Checkmark, Launch, Plug } from '@carbon/icons-react';
 import React, { useEffect, useRef, useState } from 'react';
 import { api, errorText, type McpServer } from '../api';
 import { isFilled, MARKET, RETURN_ADDRESS, startValues, type MarketItem, type Way } from '../model/market';
 import { CopyButton } from './code';
 import { Button, Dialog, Segments, Select, Spinner, Switch } from './kit';
 import { MarketLogo } from './market-logos';
+import { settled } from './custom-server';
 import { useToasts } from './toasts';
-
-/** Until it runs or says why not. */
-async function settled(name: string, isWanted: () => boolean): Promise<{ list: McpServer[]; server?: McpServer }> {
-    for (;;) {
-        const list = await api.mcpList();
-        const server = list.find((s) => s.name === name);
-        if (!server || server.state !== 'starting' || !isWanted()) return { list, server };
-        await new Promise((r) => window.setTimeout(r, 700));
-    }
-}
 
 const Connect: React.FC<{ item: MarketItem | null; isAdded: boolean; onClose: () => void; onChanged: (list: McpServer[]) => void }> = ({ item: now, isAdded, onClose, onChanged }) => {
     const { say, fail } = useToasts();
@@ -123,11 +114,19 @@ const Connect: React.FC<{ item: MarketItem | null; isAdded: boolean; onClose: ()
     );
 };
 
-const Market: React.FC<{ servers: McpServer[]; onChanged: (list: McpServer[]) => void }> = ({ servers, onChanged }) => {
+const Market: React.FC<{ servers: McpServer[]; onChanged: (list: McpServer[]) => void; onCustom: () => void }> = ({ servers, onChanged, onCustom }) => {
     const [picked, setPicked] = useState<MarketItem | null>(null);
     return (
         <>
             <ul className="market">
+                <li>
+                    <Plug size={32} className="market__logo" />
+                    <div>
+                        <h3>Custom server</h3>
+                        <p>Any other MCP server: a program on this computer, or an address.</p>
+                    </div>
+                    <Button look="line" onClick={onCustom}><Add size={16} />Add</Button>
+                </li>
                 {MARKET.map((item) => {
                     const isAdded = servers.some((s) => s.name === item.id);
                     const isReady = servers.some((s) => s.name === item.id && s.state === 'ready');

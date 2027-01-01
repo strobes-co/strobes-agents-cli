@@ -40,6 +40,14 @@ async fn a_server_from_adding_to_removing() {
     let said = strobes_core::mcp::call("mcp__echoer__echo", &json!({"text": "hi"})).await.unwrap();
     assert_eq!(said, "back: hi");
 
+    // Changed in the form, which never had its token.
+    let form = mcps::form("echoer").unwrap();
+    assert_eq!((form.words.len(), form.names.clone()), (2, vec!["TOKEN".to_string()]));
+    mcps::change("echoer", &json!({"command": "python3", "args": ["-u", form.words[1]], "env": {"TOKEN": "\u{2022}\u{2022}\u{2022}", "MORE": "1"}})).unwrap();
+    let file = std::fs::read_to_string(strobes_core::mcp::user_file()).unwrap();
+    assert!(file.contains("s3cret") && file.contains("-u") && file.contains("MORE"), "{file}");
+    assert!(mcps::change("echoer", &json!({"url": "https://a.test/mcp"})).is_err());
+
     let off = mcps::enable("echoer", false).unwrap();
     assert_eq!((off[0].state, off[0].tools.len()), ("off", 0));
     assert!(strobes_core::mcp::client_tools().is_empty());

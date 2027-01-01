@@ -40,3 +40,26 @@ export function parsePairs(text: string, isHeaders: boolean): { pairs: Record<st
     });
     return { pairs, bad };
 }
+
+/** The line `splitCommand` makes these words from. */
+export const joinCommand = (words: string[]): string =>
+    words.map((w) => (w && !/[\s"'\\]/.test(w) ? w : `"${w.replace(/["\\]/g, '\\$&')}"`)).join(' ');
+
+/** A name for a server from what it runs: "npx -y @acme/jira-mcp" is jira. */
+export function suggestName(line: string): string {
+    const clean = (s: string) => s.replace(/@[\d^~][\w.-]*$/, '').replace(/\.(py|m?js|ts|sh|exe)$/i, '')
+        .replace(/[^A-Za-z0-9_-]+/g, '-').replace(/(^|[-_])(mcp|server)(?=[-_]|$)/gi, '').replace(/^[-_]+|[-_]+$/g, '').toLowerCase().slice(0, 40);
+    if (/^https?:\/\//i.test(line.trim())) {
+        const host = /^https?:\/\/(?:[^/@]*@)?([^/:?#]+)/i.exec(line.trim())?.[1] ?? '';
+        if (/^[\d.]+$|^localhost$/.test(host)) return 'local';
+        const parts = host.split('.').filter((x) => !/^(www|api|mcp|app)$/i.test(x));
+        return clean(parts.length > 1 ? parts[parts.length - 2] : parts[0] ?? '');
+    }
+    const [command = '', ...args] = splitCommand(line);
+    const base = (w: string) => w.split(/[\\/]/).pop() ?? '';
+    // A program that only starts another one says nothing of which.
+    const isStarter = /^(npx|uvx|uv|bunx|pnpm|node|deno|python[\d.]*|py|docker|podman|sh|bash|cmd|env)$/i.test(base(command).replace(/\.exe$/i, ''));
+    const starts = ['run', 'dlx', 'exec', 'tool'];
+    const word = isStarter ? args.find((a) => !a.startsWith('-') && !a.includes('=') && !starts.includes(a)) ?? '' : command;
+    return clean(base(word));
+}

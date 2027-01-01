@@ -363,6 +363,18 @@ export interface McpServer {
     canEdit: boolean;
 }
 
+/** Stands for a token or key, which never comes to the page. */
+export const KEPT = '•••';
+
+export interface McpForm {
+    isRemote: boolean;
+    /** The command and its arguments, or only the address. */
+    words: string[];
+    names: string[];
+    /** The address has a part that isn't shown, as it can be a key. */
+    isAddressCut: boolean;
+}
+
 /** Another agent on this computer that work can be handed to. */
 export interface HandoffApp {
     id: string;
@@ -563,6 +575,10 @@ export const api = {
     mcpList: () => invoke<McpServer[]>('mcp_list'),
     mcpAdd: (name: string, entry: Record<string, unknown>) => invoke<McpServer[]>('mcp_add', { name, entry }),
     mcpAddJson: (json: string) => invoke<McpServer[]>('mcp_add_json', { json }),
+    /** What its form shows. Values of secrets are `KEPT` instead. */
+    mcpForm: (name: string) => invoke<McpForm>('mcp_form', { name }),
+    /** `KEPT` in it stands for what was there. */
+    mcpChange: (name: string, entry: Record<string, unknown>) => invoke<McpServer[]>('mcp_change', { name, entry }),
     mcpRemove: (name: string) => invoke<McpServer[]>('mcp_remove', { name }),
     mcpEnable: (name: string, enabled: boolean) => invoke<McpServer[]>('mcp_enable', { name, enabled }),
     /** Opens the server's page in the browser; ends once the person is done there. */

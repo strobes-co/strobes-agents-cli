@@ -266,6 +266,17 @@ pub fn add_servers(new: &serde_json::Map<String, Value>) -> Result<()> {
     })
 }
 
+/// Change one of the user's servers, by what it was.
+pub fn change_server(name: &str, change: impl FnOnce(&Value) -> Result<Value>) -> Result<()> {
+    edit_user_file(|servers| {
+        let entry = servers.get_mut(name).ok_or_else(|| anyhow!("there is no server named {name}"))?;
+        let new = change(entry)?;
+        check_entry(name, &new)?;
+        *entry = new;
+        Ok(())
+    })
+}
+
 pub fn remove_server(name: &str) -> Result<()> {
     edit_user_file(|servers| servers.remove(name).map(|_| ()).ok_or_else(|| anyhow!("there is no server named {name}")))?;
     crate::mcp_auth::forget(name)

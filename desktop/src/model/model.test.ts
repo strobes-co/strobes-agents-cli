@@ -3,7 +3,7 @@ import { asCurl, askAbout, headersOf, isWeb, joinRows, matchExchange, mergeRows,
 import { describe, expect, it } from 'vitest';
 import type { Approval, Asset, Finding, SavedEvent, Thread } from '../api';
 import { assetName, assetType, findingsOn, sortAssets } from './assets';
-import { parsePairs, splitCommand } from './command';
+import { joinCommand, parsePairs, splitCommand, suggestName } from './command';
 import { explain } from './errors';
 import { workflowNow, byPurpose, familiesOf, fits, usual, workspaceName } from './launch';
 import { citeEvidence, labelOf, refsIn, toneOf, type Evidence } from './evidence';
@@ -387,6 +387,14 @@ describe('adding a server', () => {
     it('splits a command as a shell does', () => {
         expect(splitCommand(`npx -y "@a/b c" --x='1 2' a\\ b ""`)).toEqual(['npx', '-y', '@a/b c', '--x=1 2', 'a b', '']);
         expect(splitCommand('  ')).toEqual([]);
+    });
+    it('shows a command as it can be typed again', () => {
+        for (const words of [['npx', '-y', '@a/b'], ['a b', "it's", '', 'say "hi"', 'C:\\\\x y'], ['•••']]) expect(splitCommand(joinCommand(words))).toEqual(words);
+    });
+    it('suggests a name', () => {
+        const names = { 'npx -y @acme/jira-mcp@1.2.0 --port 9': 'jira', 'uvx mcp-server-fetch': 'fetch', 'python3 /opt/tools/scope_server.py': 'scope', '/usr/local/bin/burp-mcp': 'burp', 'docker run -i --rm ghcr.io/github/github-mcp-server': 'github',
+            'https://mcp.linear.app/mcp': 'linear', 'https://api.example.co/v1/mcp?key=x': 'example', 'http://localhost:8080/mcp': 'local', 'http://127.0.0.1:1/mcp': 'local', '': '', 'npx': '' };
+        for (const [line, name] of Object.entries(names)) expect([line, suggestName(line)]).toEqual([line, name]);
     });
     it('reads variables and headers as they are copied', () => {
         expect(parsePairs('export A=b=c\n\nD="e f"', false)).toEqual({ pairs: { A: 'b=c', D: 'e f' }, bad: '' });
