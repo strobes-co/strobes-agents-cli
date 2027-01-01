@@ -38,7 +38,17 @@
     --cds-interactive: #4589ff;
     --cds-overlay: rgba(0, 0, 0, 0.6);
     --cds-toggle-off: #6f6f6f;
+    --cds-border-tile-01: #525252;
+    --cds-background-inverse: #f4f4f4;
+    --cds-text-inverse: #161616;
     --cds-chat-bubble-user: #393939;
+    --cds-ai-aura-start: rgba(69, 137, 255, 0.1);
+    --cds-ai-aura-end: rgba(0, 0, 0, 0);
+    --cds-ai-border-start: rgba(166, 200, 255, 0.36);
+    --cds-ai-border-end: #4589ff;
+    --cds-ai-border-strong: #78a9ff;
+    --cds-ai-inner-shadow: rgba(69, 137, 255, 0.16);
+    --cds-ai-drop-shadow: rgba(0, 0, 0, 0.28);
     --cds-syntax-keyword: #4589ff;
     --cds-syntax-string: #f4f4f4;
     --cds-syntax-number: #6fdc8c;
@@ -54,6 +64,17 @@
     --cds-button-danger-secondary: #fa4d56;
     --cds-button-danger-hover: #b81921;
     --cds-button-disabled: rgba(141, 141, 141, 0.3);
+    --cds-button-tertiary: #ffffff;
+    --cds-button-tertiary-hover: #f4f4f4;
+    --cds-content-switcher-background: rgba(0, 0, 0, 0);
+    --cds-content-switcher-background-hover: rgba(141, 141, 141, 0.12);
+    --cds-content-switcher-selected: rgba(141, 141, 141, 0.24);
+    --cds-notification-background-error: #262626;
+    --cds-notification-background-success: #262626;
+    --cds-notification-background-info: #262626;
+    --cds-notification-background-warning: #262626;
+    --cds-tag-background-gray: #525252;
+    --cds-tag-color-gray: #f4f4f4;
 }
 
 :root[data-theme='light'] {
@@ -95,7 +116,17 @@
     --cds-interactive: #0f62fe;
     --cds-overlay: rgba(0, 0, 0, 0.6);
     --cds-toggle-off: #8d8d8d;
+    --cds-border-tile-01: #c6c6c6;
+    --cds-background-inverse: #393939;
+    --cds-text-inverse: #ffffff;
     --cds-chat-bubble-user: #e0e0e0;
+    --cds-ai-aura-start: rgba(69, 137, 255, 0.1);
+    --cds-ai-aura-end: rgba(255, 255, 255, 0);
+    --cds-ai-border-start: rgba(166, 200, 255, 0.64);
+    --cds-ai-border-end: #78a9ff;
+    --cds-ai-border-strong: #4589ff;
+    --cds-ai-inner-shadow: rgba(69, 137, 255, 0.1);
+    --cds-ai-drop-shadow: rgba(15, 98, 254, 0.1);
     --cds-syntax-keyword: #0f62fe;
     --cds-syntax-string: #161616;
     --cds-syntax-number: #198038;
@@ -111,4 +142,15 @@
     --cds-button-danger-secondary: #da1e28;
     --cds-button-danger-hover: #b81921;
     --cds-button-disabled: #c6c6c6;
+    --cds-button-tertiary: #0f62fe;
+    --cds-button-tertiary-hover: #0050e6;
+    --cds-content-switcher-background: #e0e0e0;
+    --cds-content-switcher-background-hover: #d1d1d1;
+    --cds-content-switcher-selected: #ffffff;
+    --cds-notification-background-error: #fff1f1;
+    --cds-notification-background-success: #defbe6;
+    --cds-notification-background-info: #edf5ff;
+    --cds-notification-background-warning: #fcf4d6;
+    --cds-tag-background-gray: #e0e0e0;
+    --cds-tag-color-gray: #161616;
 }

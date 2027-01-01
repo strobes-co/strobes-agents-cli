@@ -577,7 +577,7 @@ export const Panel: React.FC<PanelProps & { view: PanelView | null; isFull: bool
                 transition={isDragging ? { duration: 0 } : slide}
             >
                 {!isFull && <div className="panel__edge" onPointerDown={drag} />}
-                <div className="panel__inner" style={{ minWidth: wide - 8 }}>
+                <div className="panel__inner" style={{ minWidth: wide }}>
                     <header className="head" data-tauri-drag-region>
                         <AnimatePresence mode="wait" initial={false}>
                             <motion.h2 key={shown} initial={{ opacity: 0, y: 4 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -4 }} transition={{ duration: 0.1 }}>{label}</motion.h2>
